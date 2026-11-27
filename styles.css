@@ -296,3 +296,27 @@ html.cm-sliding.cm-back::view-transition-new(root){animation-name:cmSlideInBack}
 @keyframes cmSlideOut{from{transform:translateX(0)}to{transform:translateX(-100%)}}
 @keyframes cmSlideInBack{from{transform:translateX(-100%)}to{transform:translateX(0)}}
 @keyframes cmSlideOutBack{from{transform:translateX(0)}to{transform:translateX(100%)}}
+
+/* ===== 기기에 저장하지 못했을 때 뜨는 띠 (26.11.26) =====
+   토스트와 달리 저절로 사라지지 않는다 — 조사자가 모르고 계속 적는 일을 막는다. */
+.savebar{position:fixed;left:0;right:0;top:0;z-index:150;display:flex;align-items:center;gap:10px;
+  padding:10px 12px;padding-top:calc(10px + env(safe-area-inset-top));
+  background:#A32D22;color:#fff;box-shadow:0 3px 14px rgba(0,0,0,.35);
+  animation:sbIn .22s cubic-bezier(.32,.72,0,1) both}
+@keyframes sbIn{from{transform:translateY(-100%)}to{transform:translateY(0)}}
+.savebar-ic{flex:0 0 auto;display:flex;align-items:center}
+.savebar-tx{flex:1;min-width:0;line-height:1.4}
+.savebar-tx b{display:block;font-size:13.5px;font-weight:700}
+.savebar-tx span{display:block;font-size:11px;opacity:.9;margin-top:1px}
+.savebar-b{flex:0 0 auto;border:0;border-radius:9px;background:rgba(255,255,255,.95);color:#A32D22;
+  font-family:inherit;font-size:12.5px;font-weight:700;padding:8px 12px;cursor:pointer}
+.savebar-b:active{background:#fff}
+.savebar-x{flex:0 0 auto;width:28px;height:28px;border:0;border-radius:50%;background:rgba(255,255,255,.22);
+  color:#fff;font-family:inherit;font-size:14px;font-weight:700;cursor:pointer;padding:0}
+@media (max-width:380px){.savebar-tx span{display:none}}
+
+/* 토스트 안의 단추 (되돌리기) — 토스트는 평소 pointer-events:none 이라 단추만 되살린다 */
+.toast.act{pointer-events:auto;display:inline-flex;align-items:center;gap:11px;padding:7px 7px 7px 15px}
+.toast .tbtn{border:0;background:rgba(255,255,255,.2);color:inherit;font-family:inherit;font-size:12.5px;
+  font-weight:700;padding:6px 12px;border-radius:14px;cursor:pointer;flex:0 0 auto}
+.toast .tbtn:active{background:rgba(255,255,255,.34)}

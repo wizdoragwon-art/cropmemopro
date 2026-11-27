@@ -5,7 +5,7 @@
 
   // ===== 버전 =====
   // 앱을 업데이트할 때 이 날짜만 바꾸면 홈 화면의 버전정보가 갱신됩니다. (형식: 연.월.일 — 26.8.8 = 2026년 8월 8일)
-  var APP_VERSION = '26.11.15 21:18';
+  var APP_VERSION = '26.11.27 07:39';
 
   /* ===== 화면 색 — 자동(휴대폰 설정) · 밝게 · 어둡게 ===== */
   var THEME_KEY = 'cmTheme';
@@ -32,30 +32,110 @@
 
 
   // ---------- IndexedDB ----------
-  var DB = null, DB_NAME = 'cropmemo', DB_VER = 2;
-  function idb() {
+  var DB = null, DB_NAME = 'cropmemo', DB_VER = 3;
+  /* 색인(index) — 버전 3에서 넣었다.
+       obs.dirty      미전송 건수를 전체를 훑지 않고 센다 (28만 건에서 10초 → 0.09초)
+       obs.updatedAt  마지막 백업 이후 저장한 건수도 같은 방법으로
+       photos.genId   과제를 지울 때·용량을 볼 때 사진 자료를 읽지 않고 찾는다
+     조사값은 저장 키가 'genId:...' 로 시작하므로 **색인 없이** 범위로 읽을 수 있다.
+     그래서 obs.genId 는 일부러 만들지 않는다 — 만드는 데만 14초가 더 든다. */
+  function idb(onSlow) {
     return new Promise(function (res, rej) {
-      var r = indexedDB.open(DB_NAME, DB_VER);
+      var r = indexedDB.open(DB_NAME, DB_VER), slow = null, upgrading = false;
+      slow = setTimeout(function () { if (onSlow) onSlow(upgrading); }, 700);
       r.onupgradeneeded = function (e) {
-        var db = e.target.result;
+        upgrading = true;
+        if (onSlow) { clearTimeout(slow); onSlow(true); }
+        var db = e.target.result, tx = e.target.transaction;
         if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
-        if (!db.objectStoreNames.contains('obs')) db.createObjectStore('obs', { keyPath: 'k' });
-        if (!db.objectStoreNames.contains('photos')) db.createObjectStore('photos', { keyPath: 'id' });
+        var obs = db.objectStoreNames.contains('obs') ? tx.objectStore('obs') : db.createObjectStore('obs', { keyPath: 'k' });
+        if (!obs.indexNames.contains('dirty')) obs.createIndex('dirty', 'dirty');
+        if (!obs.indexNames.contains('updatedAt')) obs.createIndex('updatedAt', 'updatedAt');
+        var ph = db.objectStoreNames.contains('photos') ? tx.objectStore('photos') : db.createObjectStore('photos', { keyPath: 'id' });
+        if (!ph.indexNames.contains('genId')) ph.createIndex('genId', 'genId');
       };
-      r.onsuccess = function (e) { res(e.target.result); };
-      r.onerror = function () { rej(r.error); };
+      r.onsuccess = function (e) { clearTimeout(slow); res(e.target.result); };
+      r.onerror = function () { clearTimeout(slow); rej(r.error); };
+      r.onblocked = function () { clearTimeout(slow); if (onSlow) onSlow('blocked'); };
     });
   }
-  function os(store, mode) { return DB.transaction(store, mode).objectStore(store); }
-  function kvGet(k) { return new Promise(function (res) { var r = os('kv', 'readonly').get(k); r.onsuccess = function () { res(r.result); }; r.onerror = function () { res(undefined); }; }); }
-  function kvSet(k, v) { return new Promise(function (res) { var r = os('kv', 'readwrite').put(v, k); r.onsuccess = function () { res(true); }; r.onerror = function () { res(false); }; }); }
-  function obsPut(rec) { return new Promise(function (res) { var r = os('obs', 'readwrite').put(rec); r.onsuccess = function () { res(true); }; r.onerror = function () { res(false); }; }); }
+  function idxCount(store, index, range) {
+    return readSafe(function () {
+      return new Promise(function (res) {
+        var r = os(store, 'readonly').index(index).count(range);
+        r.onsuccess = function () { res(r.result || 0); };
+        r.onerror = function () { res(0); };
+      });
+    }, 0);
+  }
+  // 색인으로 키만 뽑아 온다 (자료 본문은 읽지 않는다)
+  function idxKeys(store, index, range) {
+    return readSafe(function () {
+      return new Promise(function (res) {
+        var r = os(store, 'readonly').index(index).getAllKeys(range);
+        r.onsuccess = function () { res(r.result || []); };
+        r.onerror = function () { res([]); };
+      });
+    }, []);
+  }
+  // 저장 키가 'genId:' 로 시작하는 것만 읽는다 (색인 없이 되는 범위 읽기)
+  function obsOfGen(genId) {
+    return readSafe(function () {
+      return new Promise(function (res) {
+        var r = os('obs', 'readonly').getAll(IDBKeyRange.bound(genId + ':', genId + ':\uffff'));
+        r.onsuccess = function () { res(r.result || []); };
+        r.onerror = function () { res([]); };
+      });
+    }, []);
+  }
+  function os(store, mode) {
+    if (!DB) throw new Error('저장소 연결이 끊겼습니다');
+    return DB.transaction(store, mode).objectStore(store);
+  }
+  /* 쓰기는 '요청 성공(onsuccess)' 이 아니라 '거래 완료(oncomplete)' 를 기다린다.
+     IndexedDB 는 요청이 성공해도 거래를 매듭지을 때 실패할 수 있고(저장공간 부족이 주로 이때다),
+     예전에는 그 실패를 아무도 알아채지 못해 화면에만 저장된 것처럼 보였다. */
+  function txWrite(store, fn) {
+    return new Promise(function (res) {
+      var tx, thrown = null;
+      try { tx = DB.transaction(store, 'readwrite'); }
+      catch (e) { res({ ok: false, err: e }); return; }
+      try { fn(tx.objectStore(store)); } catch (e) { thrown = e; }
+      tx.oncomplete = function () { res(thrown ? { ok: false, err: thrown } : { ok: true }); };
+      tx.onabort = function () { res({ ok: false, err: tx.error || thrown }); };
+      tx.onerror = function () { res({ ok: false, err: tx.error || thrown }); };
+    });
+  }
+  function readSafe(fn, fallback) {
+    try { return fn(); } catch (e) { noteSaveFail(e, '읽기'); return Promise.resolve(fallback); }
+  }
+  function kvGet(k) { return readSafe(function () { return new Promise(function (res) { var r = os('kv', 'readonly').get(k); r.onsuccess = function () { res(r.result); }; r.onerror = function () { res(undefined); }; }); }, undefined); }
+  function kvSet(k, v) { return txWrite('kv', function (st) { st.put(v, k); }).then(function (r) { if (!r.ok) noteSaveFail(r.err, '설정·과제 정보'); return r.ok; }); }
+  function obsPut(rec) { return txWrite('obs', function (st) { st.put(rec); }).then(function (r) { if (!r.ok) noteSaveFail(r.err, '조사값'); return r.ok; }); }
   function recSeries(r) { return (r && r.ser != null) ? !!r.ser : (String(r && r.k || '').indexOf('@') > -1); }
-  function obsAll() { return new Promise(function (res) { var out = [], r = os('obs', 'readonly').openCursor(); r.onsuccess = function (e) { var c = e.target.result; if (c) { out.push(c.value); c.continue(); } else res(out); }; r.onerror = function () { res(out); }; }); }
-  function photoPut(rec) { return new Promise(function (res) { var r = os('photos', 'readwrite').put(rec); r.onsuccess = function () { res(true); }; r.onerror = function () { res(false); }; }); }
-  function photoGet(id) { return new Promise(function (res) { var r = os('photos', 'readonly').get(id); r.onsuccess = function () { res(r.result); }; r.onerror = function () { res(null); }; }); }
-  function photoDelete(id) { return new Promise(function (res) { var r = os('photos', 'readwrite').delete(id); r.onsuccess = function () { res(true); }; r.onerror = function () { res(false); }; }); }
-  function photosForLine(genId, lineId) { return new Promise(function (res) { var out = [], r = os('photos', 'readonly').openCursor(); r.onsuccess = function (e) { var c = e.target.result; if (c) { if (c.value.genId === genId && c.value.lineId === lineId) out.push(c.value); c.continue(); } else { out.sort(function (a, b) { return a.createdAt - b.createdAt; }); res(out); } }; r.onerror = function () { res(out); }; }); }
+  function obsAll() { return readSafe(function () { return new Promise(function (res) { var out = [], r = os('obs', 'readonly').openCursor(); r.onsuccess = function (e) { var c = e.target.result; if (c) { out.push(c.value); c.continue(); } else res(out); }; r.onerror = function () { res(out); }; }); }, []); }
+  function photoPut(rec) { return txWrite('photos', function (st) { st.put(rec); }).then(function (r) { if (!r.ok) noteSaveFail(r.err, '사진'); return r.ok; }); }
+  function photoGet(id) { return readSafe(function () { return new Promise(function (res) { var r = os('photos', 'readonly').get(id); r.onsuccess = function () { res(r.result); }; r.onerror = function () { res(null); }; }); }, null); }
+  function photoDelete(id) { return txWrite('photos', function (st) { st.delete(id); }).then(function (r) { return r.ok; }); }
+  // 한 세대의 사진 id 들 — 사진 자료(본문)는 읽지 않는다
+  function photoIdsOfGen(genId) {
+    return readSafe(function () {
+      return new Promise(function (res) {
+        var out = [], r = os('photos', 'readonly').index('genId').openKeyCursor(IDBKeyRange.only(genId));
+        r.onsuccess = function (e) { var c = e.target.result; if (c) { out.push(c.primaryKey); c.continue(); } else res(out); };
+        r.onerror = function () { res(out); };
+      });
+    }, []);
+  }
+  // 세대 여러 개의 사진을 한꺼번에 지운다
+  async function deletePhotosOfGens(ids) {
+    var all = [];
+    for (var i = 0; i < ids.length; i++) all = all.concat(await photoIdsOfGen(ids[i]));
+    if (!all.length) return 0;
+    var r = await txWrite('photos', function (st) { all.forEach(function (id) { st.delete(id); }); });
+    return r.ok ? all.length : 0;
+  }
+  function photosForLine(genId, lineId) { return readSafe(function () { return new Promise(function (res) { var out = [], r = os('photos', 'readonly').openCursor(); r.onsuccess = function (e) { var c = e.target.result; if (c) { if (c.value.genId === genId && c.value.lineId === lineId) out.push(c.value); c.continue(); } else { out.sort(function (a, b) { return a.createdAt - b.createdAt; }); res(out); } }; r.onerror = function () { res(out); }; }); }, []); }
   // 사진 화질 단계 — 설정에서 고를 수 있다 (기본: 원본)
   //   orig 는 카메라가 준 JPEG를 다시 압축하지 않고 그대로 보관한다(무손실)
   var PHOTO_Q = { low:  { dim: 2600, q: 0.92, name: '저화질', kb: 520,  sub: '2600×1950 · 약 520KB' },
@@ -84,11 +164,134 @@
     });
   }
 
+  /* ===== 기기에 저장하지 못했을 때 =====
+     예전에는 실패해도 아무 표시가 없어, 저장공간이 가득 찬 줄 모르고 계속 조사하다
+     앱을 다시 열었을 때 그날 적은 값이 통째로 비어 있는 일이 생길 수 있었다.
+     이제 화면 위에 사라지지 않는 띠를 띄우고, 못 쓴 값은 대기열에 담아 다시 시도한다. */
+  var SAVE_BAR_ID = 'saveBar';
+  function saveFailMsg(name) {
+    if (name === 'QuotaExceededError') return '기기 저장 공간이 가득 찼습니다';
+    if (name === 'InvalidStateError' || name === 'TransactionInactiveError' || name === 'NotFoundError') return '저장소 연결이 끊겼습니다';
+    return '기기에 저장하지 못했습니다';
+  }
+  function noteSaveFail(err, what) {
+    var name = (err && err.name) || '';
+    S.saveErr = { at: Date.now(), name: name, what: what || '', msg: (err && err.message) || '' };
+    if (name === 'InvalidStateError' || name === 'NotFoundError') reopenDB();
+    showSaveBar();
+  }
+  function showSaveBar() {
+    var e = S.saveErr; if (!e) return;
+    var n = (S.retryQ || []).length;
+    var el = document.getElementById(SAVE_BAR_ID);
+    if (!el) {
+      el = document.createElement('div');
+      el.id = SAVE_BAR_ID;
+      el.className = 'savebar';
+      document.body.appendChild(el);
+    }
+    el.innerHTML =
+      '<div class="savebar-ic">' + ico('alert-triangle', '#fff', 19) + '</div>' +
+      '<div class="savebar-tx"><b>' + esc(saveFailMsg(e.name)) + '</b><span>' +
+        (n ? '아직 기기에 못 쓴 값 ' + n + '건 · 그대로 두면 앱을 닫을 때 사라집니다' : '방금 ' + esc(e.what || '자료') + '을(를) 저장하지 못했습니다') +
+      '</span></div>' +
+      '<button class="savebar-b" id="sbRetry">다시 저장</button>' +
+      '<button class="savebar-x" id="sbHow">?</button>';
+    var r = document.getElementById('sbRetry'); if (r) r.onclick = function () { flushRetry(true); };
+    var h = document.getElementById('sbHow'); if (h) h.onclick = saveHelpPopup;
+  }
+  function hideSaveBar() {
+    S.saveErr = null;
+    var el = document.getElementById(SAVE_BAR_ID); if (el) el.remove();
+  }
+  function saveHelpPopup() {
+    var e = S.saveErr || {}, n = (S.retryQ || []).length;
+    var tips = (e.name === 'QuotaExceededError')
+      ? '<b>1.</b> 먼저 <b>기기 백업</b>으로 지금까지의 자료를 내려받으세요.<br>' +
+        '<b>2.</b> 다 쓴 과제를 지우거나, 설정에서 <b>사진 화질</b>을 저화질로 바꿉니다.<br>' +
+        '<b>3.</b> 기기의 다른 사진·동영상을 정리하면 공간이 돌아옵니다.'
+      : '<b>1.</b> <b>다시 저장</b>을 눌러 보세요.<br>' +
+        '<b>2.</b> 그래도 안 되면 앱을 닫았다 다시 엽니다.<br>' +
+        '<b>3.</b> 열기 전에 다른 탭에서 이 앱을 열어 두었다면 닫아 주세요.';
+    openOverlay(
+      '<div class="ovl-title">' + ico('alert-triangle', 'var(--danger)', 18) + ' ' + esc(saveFailMsg(e.name)) + '</div>' +
+      '<div class="ovl-msg" style="line-height:1.75">' +
+        (n ? '아직 기기에 쓰지 못한 값이 <b style="color:var(--danger)">' + n + '건</b> 있습니다. 화면에는 보이지만 <b>앱을 닫으면 사라집니다.</b><br><br>' : '') +
+        tips + '</div>' +
+      '<div class="ovl-btns"><button class="btn" id="shClose">닫기</button>' +
+        '<button class="btn primary" id="shRetry">다시 저장</button></div>'
+    );
+    $('shClose').onclick = closeOverlay;
+    $('shRetry').onclick = function () { closeOverlay(); flushRetry(true); };
+  }
+  // 못 쓴 기록을 다시 써 본다
+  function flushRetry(loud) {
+    var q = S.retryQ || [];
+    if (!q.length) { hideSaveBar(); if (loud) toast('다시 저장할 것이 없습니다'); return Promise.resolve(true); }
+    if (S._retrying) return Promise.resolve(false);
+    S._retrying = 1;
+    if (loud) toast('다시 저장하는 중…');
+    return txWrite('obs', function (st) { q.forEach(function (r) { st.put(r); }); }).then(function (r) {
+      S._retrying = 0;
+      if (r.ok) {
+        q.forEach(function (rec) { bumpPending(rec); });
+        S.retryQ = [];
+        hideSaveBar();
+        if (loud) toast('저장했습니다 · ' + q.length + '건');
+        return true;
+      }
+      S.saveErr = { at: Date.now(), name: (r.err && r.err.name) || '', what: '조사값' };
+      showSaveBar();
+      if (loud) toast('아직 저장하지 못했습니다 · ' + saveFailMsg(S.saveErr.name));
+      return false;
+    });
+  }
+  // 저장소 연결이 끊겼으면 다시 연다
+  function reopenDB() {
+    if (S._reopening) return;
+    S._reopening = 1;
+    idb().then(function (db) {
+      DB = db; wireDB();
+      S._reopening = 0;
+      flushRetry(false);
+    }).catch(function () { S._reopening = 0; });
+  }
+  function wireDB() {
+    if (!DB) return;
+    DB.onversionchange = function () { try { DB.close(); } catch (e) {} DB = null; noteSaveFail({ name: 'InvalidStateError' }, '저장소 연결'); };
+    DB.onclose = function () { DB = null; noteSaveFail({ name: 'InvalidStateError' }, '저장소 연결'); };
+  }
+  /* 브라우저가 저장공간이 모자랄 때 이 앱의 자료를 통째로 비우지 않도록 '중요' 표시를 요청한다.
+     홈 화면에 설치해 쓰는 경우 대개 묻지 않고 바로 허용된다. */
+  function ensurePersist() {
+    try {
+      if (!navigator.storage || !navigator.storage.persisted) return;
+      navigator.storage.persisted().then(function (ok) {
+        if (ok) { S.persisted = true; return; }
+        if (!navigator.storage.persist) return;
+        return navigator.storage.persist().then(function (g) {
+          S.persisted = !!g;
+          if (S.view === 'settings') renderSettings();
+        });
+      }).catch(function () {});
+    } catch (e) {}
+  }
+
   // ---------- helpers ----------
   function todayStr() { var t = new Date(); return (t.getMonth() + 1) + '/' + t.getDate(); }
   function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
   function $(id) { return document.getElementById(id); }
-  function toast(msg) { var t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._t); t._t = setTimeout(function () { t.classList.remove('show'); }, 1600); }
+  function toast(msg) { var t = $('toast'); t.textContent = msg; t.className = 'toast show'; clearTimeout(t._t); t._t = setTimeout(function () { t.classList.remove('show'); }, 1600); }
+  // 토스트에 누를 수 있는 단추를 하나 단다 (되돌리기용)
+  function toastAct(msg, label, fn, ms) {
+    var t = $('toast');
+    t.innerHTML = '<span>' + esc(msg) + '</span><button class="tbtn" id="tAct">' + esc(label) + '</button>';
+    t.className = 'toast show act';
+    clearTimeout(t._t);
+    t._t = setTimeout(function () { t.className = 'toast'; }, ms || 2600);
+    var b = $('tAct');
+    if (b) b.onclick = function (e) { e.stopPropagation(); clearTimeout(t._t); t.className = 'toast'; fn(); };
+  }
   function haptic(ms) { try { if (S.settings && S.settings.haptic === false) return; if (navigator.vibrate) navigator.vibrate(ms || 12); } catch (e) {} }
 
   // ---------- image/file naming + ZIP ----------
@@ -147,7 +350,7 @@
   }
   // 큰 백업용 — 하나의 큰 배열로 합치지 않고 Blob으로 바로 묶어 메모리 사용을 줄인다
   function makeZipBlob(files) { return new Blob(zipParts(files), { type: 'application/zip' }); }
-  function photosForGen(genId) { return new Promise(function (res) { var out = [], r = os('photos', 'readonly').openCursor(); r.onsuccess = function (e) { var c = e.target.result; if (c) { if (c.value.genId === genId) out.push(c.value); c.continue(); } else { out.sort(function (a, b) { return a.createdAt - b.createdAt; }); res(out); } }; r.onerror = function () { res(out); }; }); }
+  function photosForGen(genId) { return readSafe(function () { return new Promise(function (res) { var out = [], r = os('photos', 'readonly').openCursor(); r.onsuccess = function (e) { var c = e.target.result; if (c) { if (c.value.genId === genId) out.push(c.value); c.continue(); } else { out.sort(function (a, b) { return a.createdAt - b.createdAt; }); res(out); } }; r.onerror = function () { res(out); }; }); }, []); }
   function savePhotoFile(p) { var g = curGen(); var url = p.anno || p.orig; downloadBlob(new Blob([dataURLtoBytes(url)], { type: 'image/jpeg' }), photoFileName(g, p)); }
   function round(x, d) { if (x == null || !isFinite(x)) return '—'; var p = Math.pow(10, d || 0); return Math.round(x * p) / p; }
 
@@ -345,14 +548,57 @@
   function getVal(tid) { return S.vals[valKey(curLine().id, S.indiv, tid)]; }
   function lineHasIndivSel(lineId) { for (var k in S.indivSel) { if (S.indivSel[k] && k.indexOf(lineId + ':') === 0) return true; } return false; }
 
+  /* 되돌리기 — 마지막 10번까지 기억한다.
+     밭에서 장갑 낀 손으로 옆 칸을 누르는 일이 잦은데, 예전에는 되돌릴 방법이 없었다. */
+  var UNDO_MAX = 10;
+  function pushUndo(k, prev, info) {
+    S.undo = S.undo || [];
+    S.undo.push({ k: k, prev: prev, info: info, at: Date.now() });
+    if (S.undo.length > UNDO_MAX) S.undo.shift();
+  }
+  function obsDelete(k) { return txWrite('obs', function (st) { st.delete(k); }).then(function (r) { return r.ok; }); }
+  async function undoLast() {
+    var u = (S.undo || []).pop();
+    if (!u) { toast('되돌릴 것이 없습니다'); return; }
+    var ok;
+    if (u.prev == null || u.prev === '') {
+      delete S.vals[u.k];
+      ok = await obsDelete(u.k);
+    } else {
+      S.vals[u.k] = u.prev;
+      var p = String(u.k).split('@'), head = p[0].split(':');
+      ok = await obsPut({ k: u.k, genId: head[0], lineId: head[1], indiv: +head[2], traitId: head[3], date: p[1] || '', ser: true, value: u.prev, updatedAt: Date.now(), dirty: 1 });
+    }
+    if (!ok) { toast('되돌리지 못했습니다'); return; }
+    await updatePending(true);
+    if (S.view === 'collect') renderCollect(); else if (S.view === 'analysis') renderAnalysis();
+    toast('되돌림 · ' + u.info);
+  }
   async function setVal(tid, value) {
     var g = curGen(), l = curLine(), t = traitById(tid);
     var k = valKey(l.id, S.indiv, tid);
+    var prev = S.vals[k];
     S.vals[k] = value;
     var rec = { k: k, genId: g.id, lineId: l.id, indiv: S.indiv, traitId: tid, date: S.date, ser: true, value: value, updatedAt: Date.now(), dirty: 1 };
-    await obsPut(rec);
+    var ok = await obsPut(rec);
+    if (!ok) {
+      // 기기에 쓰지 못했다 — 적은 값은 화면에 그대로 두되(지우면 더 나쁘다) 대기열에 담고 알린다
+      S.retryQ = (S.retryQ || []).filter(function (r) { return r.k !== k; });
+      S.retryQ.push(rec);
+      showSaveBar();
+      haptic(60);
+      return false;
+    }
     S.lastSaved = Date.now();
     bumpPending(rec);            // 조사기록 전체를 다시 읽지 않고 숫자만 올린다 (느려짐·발열 방지)
+    if ((S.retryQ || []).length) flushRetry(false);   // 공간이 생겼으면 밀린 것도 같이 쓴다
+    if (String(prev == null ? '' : prev) !== String(value == null ? '' : value)) {
+      var nm = (t && t.name) || '값';
+      pushUndo(k, prev, l.label + ' 개체 ' + S.indiv + ' · ' + nm);
+      // 값을 덮어쓴 경우에만 알린다 — 빈 칸을 처음 채울 때는 잃을 것이 없어 조용히 넘어간다
+      if (prev != null && prev !== '') toastAct(nm + ' ' + prev + ' → ' + value, '되돌리기', undoLast, 2800);
+    }
+    return true;
   }
 
   // 예전 버전은 과장·과중처럼 '한 번만 재는' 형질을 조사일과 무관한 값 하나로 저장했다.
@@ -380,13 +626,36 @@
     await kvSet('serMig', 1);
   }
 
-  async function loadVals() {
-    // 예전에는 '지금 세대' 값만 올려 두어, 세대를 넘을 때마다 조사기록 전체를 다시 읽느라
-    // 멈칫했다. 저장 키에 세대 id 가 들어 있어 섞이지 않으므로 한 번에 모두 올려 둔다.
-    var all = await obsAll(), m = {};
-    all.forEach(function (r) { m[r.k] = r.value; });
-    S.vals = m;
+  /* 값은 **지금 보는 과제** 것만 올려 둔다.
+     예전에는 기기에 있는 조사값을 통째로 올렸다. 세대를 넘을 때 다시 읽지 않아 좋았지만,
+     한 철치가 쌓이면 앱을 켜는 데만 10초가 넘게 걸렸다(28만 건 측정).
+     한 과제 안에서는 세대를 넘나들어도 이미 올라와 있으므로 예전과 똑같이 즉시 넘어간다. */
+  async function loadValsNow(key) {
+    var ids = [];
+    S.gens.forEach(function (g) { if (projKeyOf(g) === key) ids.push(g.id); });
+    var m = {};
+    for (var i = 0; i < ids.length; i++) {
+      var rows = await obsOfGen(ids[i]);
+      for (var j = 0; j < rows.length; j++) m[rows[j].k] = rows[j].value;
+    }
+    S.vals = m; S.valsFor = key; S.valsBusy = 0;
   }
+  function loadVals(projKey) {
+    var key = projKey || curProjKey();
+    S.valsFor = null; S.valsBusy = key;
+    S.valsP = loadValsNow(key);
+    return S.valsP;
+  }
+  /* 값이 올라오기를 기다린다.
+     홈 화면은 값이 필요 없어서, 앱을 켤 때 기다리지 않고 뒤에서 올린다.
+     조사·분석·내보내기로 들어갈 때만 여기서 기다린다 — 보통은 이미 끝나 있다. */
+  function ensureVals() {
+    var key = curProjKey();
+    if (S.valsFor === key) return Promise.resolve(false);
+    if (S.valsBusy === key && S.valsP) return S.valsP.then(function () { return true; });
+    return loadVals(key).then(function () { return true; });
+  }
+  function valsReady() { return S.valsFor === curProjKey(); }
   /* 미동기화·백업대기 건수
    *   예전에는 값을 하나 저장할 때마다 obsAll() 로 조사기록 '전체'(다른 과제·지난 조사일 포함)를
    *   커서로 훑어 세었다. 기록이 쌓이면 칸 하나 누를 때마다 수십만 건을 읽어 휴대폰이 느려지고
@@ -397,22 +666,46 @@
     var b = document.querySelector('[data-pending]'); if (b) b.textContent = S.pending;
     var sc = $('syncStat'); if (sc) renderSyncStat(sc);
   }
-  async function updatePending() {                           // 전체 재집계 (느림 · 드물게만)
-    var all = await obsAll();
-    var lb = S.lastBackup || 0, ds = {}, bs = {}, pn = 0, bn = 0;
-    all.forEach(function (r) {
-      if (r.dirty) { ds[r.k] = 1; pn++; }
-      if ((r.updatedAt || 0) > lb) { bs[r.k] = 1; bn++; }    // 마지막 백업 이후 저장한 건수
-    });
-    S.dirtySet = ds; S.bkSet = bs; S.pending = pn; S.bkPending = bn;
-    refreshProjDates(all);                                   // 과제별 마지막 조사일
+  /* 미전송·백업대기 건수 — 색인으로 **키만** 뽑는다.
+     예전에는 조사기록 전체를 읽어 세었다(28만 건에서 10초). 이제 미전송 키 목록만 받아
+     그대로 중복 거르는 표로 쓴다. 측정: 0.09초. */
+  async function updatePending(skipDates) {
+    var lb = S.lastBackup || 0;
+    var dk = await idxKeys('obs', 'dirty', IDBKeyRange.only(1));
+    // 백업을 한 번도 안 했으면 모든 기록이 '백업 대기' 라 목록이 너무 길어진다 — 그때는 숫자만 센다
+    var bRange = IDBKeyRange.lowerBound(lb, true);
+    var bn = await idxCount('obs', 'updatedAt', bRange);
+    var bs = null;
+    if (bn <= 20000) {
+      bs = {};
+      (await idxKeys('obs', 'updatedAt', bRange)).forEach(function (k) { bs[k] = 1; });
+    }
+    var ds = {};
+    dk.forEach(function (k) { ds[k] = 1; });
+    S.dirtySet = ds; S.bkSet = bs; S.pending = dk.length; S.bkPending = bn;
+    if (!skipDates) await loadProjDates();
     pendBadge();
+  }
+  /* 과제별 마지막 조사일 — kv 에 담아 두고 쓴다.
+     예전에는 앱을 켤 때마다 조사기록 전체를 훑어 구했다. 값을 저장할 때마다
+     touchProjDate() 가 그 과제 칸만 고치므로, 저장해 두었다가 그대로 쓰면 된다.
+     정확한 값이 필요한 백업·내보내기 직전에는 지금처럼 syncProjDates() 가 다시 맞춘다. */
+  async function loadProjDates() {
+    var saved = await kvGet('projDates');
+    if (saved && typeof saved === 'object') { S.projDates = saved; ensureProjDates(); return; }
+    await syncProjDates();                                   // 처음 한 번만 (옛 버전에서 올라온 경우)
+  }
+  var _pdSaveT = null;
+  function saveProjDates() {
+    clearTimeout(_pdSaveT);
+    _pdSaveT = setTimeout(function () { kvSet('projDates', S.projDates || {}); }, 1200);
   }
   // 값 하나를 저장했을 때 — 전체를 다시 읽지 않고 숫자만 올린다
   function bumpPending(rec) {
-    if (!S.dirtySet || !S.bkSet) { updatePending(); return; }  // 아직 집계 전이면 한 번만 전체
+    if (!S.dirtySet) { updatePending(); return; }              // 아직 집계 전이면 한 번만 색인으로
     if (!S.dirtySet[rec.k]) { S.dirtySet[rec.k] = 1; S.pending++; }
-    if (!S.bkSet[rec.k]) { S.bkSet[rec.k] = 1; S.bkPending++; }
+    if (!S.bkSet) S.bkPending++;                               // 목록이 너무 길어 숫자만 세는 중
+    else if (!S.bkSet[rec.k]) { S.bkSet[rec.k] = 1; S.bkPending++; }
     touchProjDate(rec);
     pendBadge();
   }
@@ -422,6 +715,7 @@
     var k = projKeyOf(g); if (!k) return;
     if (!S.projDates) S.projDates = {};
     S.projDates[k] = { has: true, label: rec.date || mdOf(rec.updatedAt), ymd: fullDateOf(rec.date, rec.updatedAt) };
+    saveProjDates();
   }
 
   // ---------- sync (Google Apps Script) ----------
@@ -453,7 +747,7 @@
     if (!code || !pk || pk.s !== st) return true;
     try {
       var body = new URLSearchParams({ client_id: pk.cid, grant_type: 'authorization_code', code: code, redirect_uri: odRedirect(), code_verifier: pk.v, scope: OD_SCOPE });
-      var r = await fetch('https://login.microsoftonline.com/common/oauth2/v2.0/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body.toString() });
+      var r = await fetchT('https://login.microsoftonline.com/common/oauth2/v2.0/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body.toString() });
       var j = await r.json();
       if (!j.access_token) { toast('토큰 발급 실패 · ' + String(j.error_description || j.error || '').slice(0, 60)); return true; }
       await kvSet('odTok', { access: j.access_token, refresh: j.refresh_token || '', exp: Date.now() + (j.expires_in || 3600) * 1000 - 60000 });
@@ -468,7 +762,7 @@
     if (!t.refresh) { if (!silent) toast('OneDrive 재로그인이 필요합니다'); return null; }
     try {
       var body = new URLSearchParams({ client_id: (S.settings.odClientId || '').trim(), grant_type: 'refresh_token', refresh_token: t.refresh, redirect_uri: odRedirect(), scope: OD_SCOPE });
-      var r = await fetch('https://login.microsoftonline.com/common/oauth2/v2.0/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body.toString() });
+      var r = await fetchT('https://login.microsoftonline.com/common/oauth2/v2.0/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body.toString() });
       var j = await r.json();
       if (!j.access_token) { if (!silent) toast('OneDrive 재로그인이 필요합니다'); return null; }
       await kvSet('odTok', { access: j.access_token, refresh: j.refresh_token || t.refresh, exp: Date.now() + (j.expires_in || 3600) * 1000 - 60000 });
@@ -480,13 +774,13 @@
   function odPath(dir, name) { return 'CropMemo/' + dir + '/' + safeName(name); }
   async function odUpload(token, dir, name, data, mime) {
     var url = 'https://graph.microsoft.com/v1.0/me/drive/root:/' + encodeURI(odPath(dir, name)) + ':/content';
-    var r = await fetch(url, { method: 'PUT', headers: { Authorization: 'Bearer ' + token, 'Content-Type': mime || 'application/octet-stream' }, body: data });
+    var r = await fetchT(url, { method: 'PUT', headers: { Authorization: 'Bearer ' + token, 'Content-Type': mime || 'application/octet-stream' }, body: data }, NET_T_BIG);
     return r.ok;
   }
   async function odWhoAmI(token) {
-    try { var r = await fetch('https://graph.microsoft.com/v1.0/me', { headers: { Authorization: 'Bearer ' + token } }); var j = await r.json(); return j.userPrincipalName || j.mail || j.displayName || ''; } catch (e) { return ''; }
+    try { var r = await fetchT('https://graph.microsoft.com/v1.0/me', { headers: { Authorization: 'Bearer ' + token } }); var j = await r.json(); return j.userPrincipalName || j.mail || j.displayName || ''; } catch (e) { return ''; }
   }
-  async function syncOneDrive(proj, silent) {
+  async function syncOneDrive(proj, silent, allObs, phIdx) {
     await syncProjDates();
     var token = await odEnsureToken(silent);
     if (!token) return { ok: false };
@@ -494,31 +788,79 @@
     // 라벨목록은 조사값이 없어도 항상 올려 과제 폴더가 만들어지게 한다
     var lab = buildLabelCSV(proj);
     if (lab) await odUpload(token, dir, labelCsvName(proj), new Blob(['\uFEFF' + lab], { type: 'text/csv;charset=utf-8' }), 'text/csv');
-    var built = await buildCSV(proj), csvOk = true;
+    var built = await buildCSV(proj, allObs), csvOk = true;
     if (built) csvOk = await odUpload(token, dir, built.name, new Blob(['\uFEFF' + built.csv], { type: 'text/csv;charset=utf-8' }), 'text/csv');
     try {
-      var xlod = await buildXLSX(proj);
+      var xlod = await buildXLSX(proj, allObs);
       if (xlod) await odUpload(token, dir, xlod.name, new Blob([xlod.data], { type: XLSX_MIME }), XLSX_MIME);
     } catch (e) {}
     var sent = await kvGet('imgSyncedOD') || {};
-    var files = await collectProjImages(proj);
-    var pending = files.filter(function (f) { return !sent[f.name]; }), done = 0;
+    var files = await collectProjImages(proj, allObs, phIdx);
+    // 같은 칸의 사진을 다시 찍으면 파일 이름이 같다 — 이름만 보면 옛 사진이 드라이브에 남는다.
+    // 그래서 '이름 + 찍은 시각' 으로 기억한다.
+    var pending = files.filter(function (f) { return sent[f.name] !== imgStamp(f); }), done = 0;
     for (var i = 0; i < pending.length; i++) {
       if (!silent) toast('사진 전송 ' + (i + 1) + '/' + pending.length);
       try {
         var bytes = dataURLtoBytes(await syncPhotoURL(pending[i].url));
         var ok = await odUpload(token, dir, pending[i].name, new Blob([bytes], { type: 'image/jpeg' }), 'image/jpeg');
-        if (ok) { sent[pending[i].name] = 1; await kvSet('imgSyncedOD', sent); done++; }
+        if (ok) { sent[pending[i].name] = imgStamp(pending[i]); done++; }
       } catch (e) { break; }
     }
+    if (done) await kvSet('imgSyncedOD', sent);          // 사진마다 쓰지 않고 과제가 끝날 때 한 번
     return { ok: csvOk, csv: built ? built.name : null, images: done };
   }
 
-  function postSync(url, payload) {
-    return fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(payload) }).then(function (r) { return r.json(); });
+  /* 보낸 기록의 '미전송' 표시만 지운다.
+     예전에는 보내기 전에 복사해 둔 기록을 통째로 다시 썼다(obsPut(dirty[i])).
+     사진이 많은 날은 전송이 몇 분씩 걸리고 그동안에도 조사를 이어 가므로,
+     그 사이 고친 값이 옛 값으로 되돌아가고 '전송 완료' 로 표시돼 다시 보내지도 않았다.
+     이제 그 자리에서 다시 읽어, 보낼 때와 updatedAt 이 같을 때만 표시를 지운다. */
+  function clearDirty(sent) {
+    return new Promise(function (res) {
+      if (!sent || !sent.length) { res(0); return; }
+      var tx, n = 0, skipped = 0;
+      try { tx = DB.transaction('obs', 'readwrite'); } catch (e) { res(0); return; }
+      var st = tx.objectStore('obs');
+      sent.forEach(function (s) {
+        var rq = st.get(s.k);
+        rq.onsuccess = function () {
+          var cur = rq.result;
+          if (!cur || !cur.dirty) return;
+          if ((cur.updatedAt || 0) !== (s.updatedAt || 0)) { skipped++; return; }  // 보내는 사이에 고쳤다 — 그대로 둔다
+          cur.dirty = 0; st.put(cur); n++;
+        };
+      });
+      tx.oncomplete = function () { S._syncKept = skipped; res(n); };
+      tx.onabort = function () { res(n); };
+      tx.onerror = function () { res(n); };
+    });
   }
-  async function syncDrive(url, silent) {
+  /* 제한시간이 있는 fetch.
+     예전에는 어디에도 제한시간이 없어, 신호가 약한 밭에서 요청 하나가 물리면
+     브라우저가 포기할 때까지(수십 초~수 분) '동기화 중…' 인 채로 걸려 있었다. */
+  var NET_T = 20000, NET_T_BIG = 60000;
+  function fetchT(url, opts, ms) {
+    opts = Object.assign({}, opts || {});
+    var ac = null;
+    try { if (typeof AbortController === 'function') { ac = new AbortController(); opts.signal = ac.signal; } } catch (e) {}
+    var done = false;
+    var t = setTimeout(function () { if (!done && ac) { try { ac.abort(); } catch (e) {} } }, ms || NET_T);
+    return fetch(url, opts).then(
+      function (r) { done = true; clearTimeout(t); return r; },
+      function (e) { done = true; clearTimeout(t); throw e; });
+  }
+  // 같은 이름이라도 다시 찍었으면 다른 값이 되도록
+  function imgStamp(f) { return String((f && (f.ts || 0)) || 1); }
+  function postSync(url, payload) {
+    return fetchT(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(payload) }, NET_T_BIG).then(function (r) { return r.json(); });
+  }
+  async function syncDrive(url, silent, allObs, phIdx) {
     await syncProjDates();
+    // 백업과 마찬가지로 조사기록·사진 목록은 맨 앞에서 한 번만 읽는다.
+    // 예전에는 과제마다 세 번씩(CSV·엑셀·사진) 전체를 다시 읽었다 — 과제 5개면 그것만 몇 분.
+    if (!allObs) allObs = await obsAll();
+    if (!phIdx) phIdx = await photoIndexByGen();
     var auth = { deviceId: S.settings.deviceId, token: S.settings.token || '' };
     var allProj = projects(), csvCount = 0, imgCount = 0, failed = [];
     var sentMap = await kvGet('imgSynced') || {}, stamp = ymd();
@@ -535,7 +877,7 @@
       } catch (e) {}
       // 2) 야장 CSV — 조사값이 있을 때만
       try {
-        var built = await buildCSV(proj);
+        var built = await buildCSV(proj, allObs);
         if (built) {
           var cr = await postSync(url, Object.assign({ action: 'driveCsv', proj: projSaveName(proj), group: gname, fileName: built.name, csv: built.csv }, auth));
           if (cr && cr.ok) { csvCount++; ok = true; }
@@ -543,7 +885,7 @@
       } catch (e) {}
       // 3) 엑셀 야장 — 조사 자료를 가로 표로 편 파일
       try {
-        var xlg = await buildXLSX(proj);
+        var xlg = await buildXLSX(proj, allObs);
         if (xlg) {
           var xr = await postSync(url, Object.assign({ action: 'driveFile', proj: projSaveName(proj), group: gname, fileName: xlg.name, mime: XLSX_MIME, dataB64: bytesToB64(xlg.data) }, auth));
           if (xr && xr.ok) { csvCount++; ok = true; }
@@ -551,18 +893,19 @@
       } catch (e) {}
       if (!ok) failed.push(proj.name);
       // upload images that haven't been sent yet
-      var files = await collectProjImages(proj);
-      var pending = files.filter(function (f) { return !sentMap[f.name]; });
+      var files = await collectProjImages(proj, allObs, phIdx);
+      var pending = files.filter(function (f) { return sentMap[f.name] !== imgStamp(f); });
       for (var i = 0; i < pending.length; i++) {
         var f = pending[i];
         if (!silent) toast(proj.name + ' 사진 전송 ' + (i + 1) + '/' + pending.length);
         try {
           var sendUrl = await syncPhotoURL(f.url);
           var r = await postSync(url, Object.assign({ action: 'driveFile', proj: projSaveName(proj), group: gname, fileName: f.name, mime: 'image/jpeg', dataB64: String(sendUrl).split(',')[1] || '' }, auth));
-          if (r && r.ok) { sentMap[f.name] = 1; await kvSet('imgSynced', sentMap); imgCount++; }
+          if (r && r.ok) { sentMap[f.name] = imgStamp(f); imgCount++; }
         } catch (e) { break; }
       }
     }
+    if (imgCount) await kvSet('imgSynced', sentMap);     // 사진마다 쓰지 않고 끝에 한 번
     return { csv: csvCount, images: imgCount, projects: allProj.length, failed: failed };
   }
   async function trySync(silent) {
@@ -589,9 +932,9 @@
         var j = await postSync(url, { deviceId: S.settings.deviceId, token: S.settings.token || '', batch: batch });
         if (!j || !j.ok) { if (!silent) toast('동기화 실패 · 서버 응답 오류'); return; }
         applied = j.applied || 0;
-        for (var i = 0; i < dirty.length; i++) { dirty[i].dirty = 0; await obsPut(dirty[i]); }
+        await clearDirty(dirty);
       }
-      var dr = await syncDrive(url, silent);
+      var dr = await syncDrive(url, silent, all, await photoIndexByGen());
       S.lastSync = Date.now(); await kvSet('lastSync', S.lastSync);
       if (!silent) {
         if (dr.failed && dr.failed.length) toast('일부 과제 전송 실패 · ' + dr.failed.slice(0, 2).join(', ') + (dr.failed.length > 2 ? ' 외 ' + (dr.failed.length - 2) + '개' : ''));
@@ -610,12 +953,13 @@
       var all = await obsAll(), dirty = all.filter(function (r) { return r.dirty; });
       // 모든 과제를 OneDrive에 저장 (현재 과제만이 아니라 전체)
       var okAny = false, csvCount = 0, imgCount = 0;
+      var phIdx = await photoIndexByGen();
       for (var pi = 0; pi < allProj.length; pi++) {
-        var res = await syncOneDrive(allProj[pi], silent);
+        var res = await syncOneDrive(allProj[pi], silent, all, phIdx);
         if (res.ok) { okAny = true; if (res.csv) csvCount++; imgCount += res.images || 0; }
       }
       if (!okAny) { if (!silent) toast('OneDrive 전송 실패 · 연결 상태를 확인하세요'); return; }
-      for (var i = 0; i < dirty.length; i++) { dirty[i].dirty = 0; await obsPut(dirty[i]); }
+      await clearDirty(dirty);
       S.lastSync = Date.now(); await kvSet('lastSync', S.lastSync);
       if (!silent) toast('OneDrive 저장 완료' + (csvCount ? ' · CSV ' + csvCount + '개 과제' : '') + (imgCount ? ' · 사진 ' + imgCount + '장' : ''));
     } catch (e) {
@@ -624,7 +968,7 @@
   }
   async function pingSync() {
     var url = S.settings.syncUrl; if (!url) { toast('URL을 입력하세요'); return; }
-    try { var res = await fetch(url + (url.indexOf('?') < 0 ? '?' : '&') + 'action=ping'); var j = await res.json(); toast(j && j.ok ? '연결 성공 ✓' : '응답 오류'); }
+    try { var res = await fetchT(url + (url.indexOf('?') < 0 ? '?' : '&') + 'action=ping', null, 12000); var j = await res.json(); toast(j && j.ok ? '연결 성공 ✓' : '응답 오류'); }
     catch (e) { toast('연결 실패 · URL 확인'); }
   }
 
@@ -841,16 +1185,57 @@
       out[p.id] = { has: false, label: lab || mdOf(0), ymd: fullDateOf(lab, at || Date.now()) };
     });
     S.projDates = out;
+    saveProjDates();
   }
   function projDate(p) { return (S.projDates || {})[p && p.id] || null; }
   async function syncProjDates() { refreshProjDates(await obsAll()); }
   // 아직 계산되지 않은 과제가 있으면 한 번 채우고 홈을 다시 그린다
+  /* 과제별 마지막 조사일 중 **빠진 것만** 채운다.
+     예전에는 기록 전체를 훑었다. 이제 updatedAt 색인을 **최신부터 거꾸로** 훑어,
+     빠진 과제를 모두 찾으면 바로 멈춘다. 최근에 쓴 과제는 몇 건만 보면 나온다.
+     오래 걸리지 않도록 2만 건까지만 보고, 그래도 못 찾은 과제는 조사일 목록에서 가져온다. */
+  var PD_SCAN_MAX = 20000;
   function ensureProjDates() {
     if (S._pdBusy) return;
-    var need = projects().some(function (p) { return !(S.projDates || {})[p.id]; });
-    if (!need) return;
+    var miss = projects().filter(function (p) { return !(S.projDates || {})[p.id]; });
+    if (!miss.length) return;
     S._pdBusy = 1;
-    syncProjDates().then(function () { S._pdBusy = 0; if (S.view === 'home') renderHome(); });
+    var wantGen = {}, left = {};
+    miss.forEach(function (p) {
+      left[p.id] = 1;
+      p.items.forEach(function (it) { wantGen[it.g.id] = p.id; });
+    });
+    var found = {}, seen = 0;
+    var done = function () {
+      if (!S.projDates) S.projDates = {};
+      miss.forEach(function (p) {
+        if (S.projDates[p.id]) return;
+        var f = found[p.id];
+        if (f) { S.projDates[p.id] = { has: true, label: f.date || mdOf(f.at), ymd: fullDateOf(f.date, f.at) }; return; }
+        var d2 = '';
+        p.items.forEach(function (it) { (it.g.surveyDates || []).forEach(function (d) { if (!d2 || dOrd(d) > dOrd(d2)) d2 = d; }); });
+        S.projDates[p.id] = { has: false, label: d2 || mdOf(0), ymd: fullDateOf(d2, Date.now()) };
+      });
+      saveProjDates();
+      S._pdBusy = 0;
+      if (S.view === 'home') renderHome();
+    };
+    try {
+      var rq = os('obs', 'readonly').index('updatedAt').openCursor(null, 'prev');
+      rq.onsuccess = function (e) {
+        var cu = e.target.result;
+        if (!cu) { done(); return; }
+        var v = cu.value, pk = wantGen[v.genId];
+        if (pk && left[pk] && !found[pk]) {
+          found[pk] = { at: v.updatedAt || 0, date: v.date || '' };
+          delete left[pk];
+          if (!Object.keys(left).length) { done(); return; }
+        }
+        if (++seen >= PD_SCAN_MAX) { done(); return; }
+        cu.continue();
+      };
+      rq.onerror = function () { done(); };
+    } catch (e) { done(); }
   }
   // 파일 이름에 넣을 날짜 — 그 과제의 마지막 조사일
   function projStamp(p) { var d = projDate(p); return (d && d.ymd) || ymd(); }
@@ -1195,17 +1580,26 @@
   // 기기 백업 — 팝업 없이 바로 진행
   //   폴더 선택 저장 → (하위 폴더 못 만들면) 고른 폴더에 개별 파일 → (그것도 안 되면) ZIP
   //   이미 폴더를 골라 둔 적이 있으면 바로 그 폴더에 저장한다
-  function startBackup() {
+  function startBackup(quiet) {
     cleanFolders();
-    if (!projects().length) { toast('백업할 과제가 없습니다'); return; }
-    runBackup(fsaSupported());
+    if (!projects().length) { if (!quiet) toast('백업할 과제가 없습니다'); return Promise.resolve(); }
+    return runBackup(fsaSupported(), quiet);
   }
-  async function runBackup(toDir) {
+  // 저장할 폴더를 이미 정해 두었는지 (정해 두었을 때만 자동 백업이 조용히 된다)
+  async function checkBackupDir() {
+    try {
+      if (window.CM_NATIVE) { S._bkDirReady = true; return; }
+      if (!fsaSupported()) { S._bkDirReady = false; return; }
+      var h = await kvGet('backupDir');
+      S._bkDirReady = !!(h && await dirAlive(h));
+    } catch (e) { S._bkDirReady = false; }
+  }
+  async function runBackup(toDir, quiet) {
     var dir = null, flat = false;
     if (toDir) {
       try { dir = await getBackupDir(false); }
       catch (e) {
-        if (e && (e.name === 'AbortError' || e.name === 'NotAllowedError')) { toast('폴더 선택이 취소되었습니다'); return; }
+        if (e && (e.name === 'AbortError' || e.name === 'NotAllowedError')) { if (!quiet) toast('폴더 선택이 취소되었습니다'); return; }
         dir = null;   // 이 기기에서 폴더 선택을 못 쓰면 ZIP으로
       }
       // 하위 폴더를 만들 수 없는 기기(안드로이드 등)면 고른 폴더에 파일을 하나씩 나란히 저장한다
@@ -1219,8 +1613,8 @@
         } else if (flat) { toast('이 폴더에는 하위 폴더를 만들 수 없어 파일을 나란히 저장합니다'); await bkYield(); }
       }
     }
-    backupProgress('자료를 모으는 중…');
-    await bkYield();
+    if (quiet && !dir && !window.CM_NATIVE) return;       // 조용히 할 수 없으면 아무것도 하지 않는다
+    if (!quiet) { backupProgress('자료를 모으는 중…'); await bkYield(); }
     var b = null;
     try {
       if (dir) {
@@ -1247,7 +1641,7 @@
         if (!b || b.files.length <= 1) { closeOverlay(); toast('백업할 자료가 없습니다'); return; }
         downloadBlob(makeZipBlob(b.files), BK_ROOT + '_백업_' + b.stamp + '.zip');
         closeOverlay();
-        toast(gone ? '저장 폴더가 없어져 ZIP으로 저장했습니다 · 다시 누르면 폴더를 고를 수 있습니다'
+        if (!quiet) toast(gone ? '저장 폴더가 없어져 ZIP으로 저장했습니다 · 다시 누르면 폴더를 고를 수 있습니다'
                    : '폴더 저장이 막혀 ZIP으로 저장했습니다 · 파일 ' + b.files.length + '개');
         S.lastBackup = Date.now();
         S.bkPending = 0; S.bkSet = {}; kvSet('lastBackup', S.lastBackup).then(function () { if (S.view === 'home') renderHome(); });
@@ -1263,7 +1657,7 @@
       bkStep('저장했습니다', 1);
       await bkYield();
       closeOverlay();
-      toast('다운로드 폴더에 저장됨 · 과제 ' + b.projects + '개 · 파일 ' + b.files.length + '개');
+      if (!quiet) toast('다운로드 폴더에 저장됨 · 과제 ' + b.projects + '개 · 파일 ' + b.files.length + '개');
       S.lastBackup = Date.now();
       S.bkPending = 0; S.bkSet = {}; kvSet('lastBackup', S.lastBackup).then(function () { if (S.view === 'home') renderHome(); });
     } catch (e) {
@@ -1271,7 +1665,96 @@
       var m = (e && e.name === 'QuotaExceededError') ? '기기 저장 공간이 부족합니다'
             : (e && e.name === 'NotAllowedError') ? '저장 권한이 없습니다 · 다시 시도해 주세요'
             : '자료가 너무 많을 수 있습니다';
-      toast('백업 실패 · ' + m);
+      if (!quiet) toast('백업 실패 · ' + m);
+    }
+  }
+
+  /* ===== 사진 용량 관리 =====
+     사진은 기본이 '원본'(한 장 2~5MB)이라 한 철이면 기가 단위가 된다.
+     과제마다 몇 장·몇 MB 인지 보여 주고, **이미 백업했거나 보낸 사진만** 골라 지운다.
+     어느 과제에도 속하지 않는 사진(주인 없는 사진)도 따로 모아 보여 준다. */
+  function photoBytes(ph) {
+    var n = 0;
+    if (ph.orig) n += ph.orig.length;
+    if (ph.anno) n += ph.anno.length;
+    return Math.round(n * 0.75);            // base64 는 실제 크기의 약 4/3
+  }
+  async function photoAudit(onStep) {
+    var genOf = {}, projOf = {};
+    S.gens.forEach(function (g) { genOf[g.id] = g; projOf[g.id] = projKeyOf(g); });
+    var sentA = (await kvGet('imgSynced')) || {}, sentB = (await kvGet('imgSyncedOD')) || {};
+    var lb = S.lastBackup || 0;
+    var byProj = {}, orphan = { n: 0, bytes: 0, ids: [] }, total = { n: 0, bytes: 0 }, seen = 0;
+    await readSafe(function () {
+      return new Promise(function (res) {
+        var r = os('photos', 'readonly').openCursor();
+        r.onsuccess = function (e) {
+          var c = e.target.result;
+          if (!c) { res(); return; }
+          var ph = c.value, b = photoBytes(ph), g = genOf[ph.genId];
+          total.n++; total.bytes += b;
+          if (++seen % 40 === 0 && onStep) onStep(seen);
+          if (!g) { orphan.n++; orphan.bytes += b; orphan.ids.push(ph.id); c.continue(); return; }
+          var pk = projOf[ph.genId];
+          var e2 = byProj[pk] || (byProj[pk] = { n: 0, bytes: 0, safe: 0, safeBytes: 0, ids: [] });
+          e2.n++; e2.bytes += b;
+          var ts = String(ph.updatedAt || ph.createdAt || 0);
+          var nm = photoFileName(g, ph);
+          var backedUp = lb && (ph.createdAt || 0) <= lb && (ph.updatedAt || 0) <= lb;
+          var synced = (sentA[nm] === ts) || (sentB[nm] === ts);
+          if (backedUp || synced) { e2.safe++; e2.safeBytes += b; e2.ids.push(ph.id); }
+          c.continue();
+        };
+        r.onerror = function () { res(); };
+      });
+    }, null);
+    return { byProj: byProj, orphan: orphan, total: total };
+  }
+  function photoManagePopup() {
+    openOverlay('<div class="ovl-title">' + ico('photo', 'var(--green-d)', 18) + ' 사진 용량 관리</div>' +
+      '<div class="ovl-msg" id="pmBody">사진을 살펴보는 중…</div>' +
+      '<div class="ovl-btns"><button class="btn" id="pmClose">닫기</button></div>');
+    $('pmClose').onclick = closeOverlay;
+    var body = $('pmBody');
+    photoAudit(function (n) { if (body) body.textContent = '사진을 살펴보는 중… ' + n + '장'; }).then(function (a) {
+      if (!$('pmBody')) return;
+      render(a);
+    });
+    function render(a) {
+      var rows = projects().map(function (p) {
+        var e = a.byProj[p.id]; if (!e || !e.n) return '';
+        return '<div style="display:flex;align-items:center;gap:9px;padding:9px 0;border-top:1px solid var(--border)">' +
+          '<div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:600;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(p.name) + '</div>' +
+          '<div style="font-size:11px;color:var(--text-muted);margin-top:1px">' + e.n + '장 · ' + bkSize(e.bytes) +
+            (e.safe ? ' · <span style="color:var(--green-d)">' + e.safe + '장은 이미 보관됨</span>' : ' · 아직 백업·전송 안 됨') + '</div></div>' +
+          (e.safe ? '<button class="btn pmDel" data-p="' + esc(p.id) + '" style="flex:0 0 auto;padding:7px 11px;font-size:12px">정리</button>' : '') +
+        '</div>';
+      }).join('');
+      var orp = a.orphan.n ? '<div style="display:flex;align-items:center;gap:9px;padding:9px 0;border-top:1px solid var(--border)">' +
+          '<div style="flex:1"><div style="font-size:13px;font-weight:600;color:var(--amber-ink)">주인 없는 사진</div>' +
+          '<div style="font-size:11px;color:var(--text-muted);margin-top:1px">' + a.orphan.n + '장 · ' + bkSize(a.orphan.bytes) + ' · 지운 과제에 딸렸던 사진입니다</div></div>' +
+          '<button class="btn" id="pmOrp" style="flex:0 0 auto;padding:7px 11px;font-size:12px;color:var(--danger);border-color:var(--danger-br)">지우기</button></div>' : '';
+      $('pmBody').innerHTML =
+        '<div style="font-size:13px;color:var(--text-primary)">모두 <b>' + a.total.n + '장</b> · <b>' + bkSize(a.total.bytes) + '</b></div>' +
+        '<div style="max-height:46vh;overflow:auto;margin-top:6px">' + (rows || '<div style="padding:10px 0;font-size:12px">과제에 딸린 사진이 없습니다.</div>') + orp + '</div>' +
+        '<div style="font-size:11px;color:var(--text-muted);margin-top:10px;line-height:1.65">' +
+          ico('alert-triangle', 'var(--text-muted)', 12) + ' <b>정리</b>는 <b>기기 백업을 마쳤거나 드라이브로 보낸 사진만</b> 지웁니다. 아직 어디에도 보관되지 않은 사진은 건드리지 않습니다.</div>';
+      document.querySelectorAll('.pmDel').forEach(function (b) {
+        b.onclick = async function () {
+          var p = projectOf(b.getAttribute('data-p')), e = a.byProj[b.getAttribute('data-p')];
+          if (!e || !e.ids.length) return;
+          if (!(await askConfirm('"' + p.name + '" 에서 이미 보관된 사진 ' + e.safe + '장(' + bkSize(e.safeBytes) + ')을 지울까요?\n기기에서만 지워지고 백업·드라이브의 사진은 그대로입니다.', { title: '사진 정리', ok: '지우기', danger: true }))) { photoManagePopup(); return; }
+          var r = await txWrite('photos', function (st) { e.ids.forEach(function (id) { st.delete(id); }); });
+          toast(r.ok ? '사진 ' + e.safe + '장 정리됨 · ' + bkSize(e.safeBytes) + ' 확보' : '지우지 못했습니다');
+          photoManagePopup();
+        };
+      });
+      if ($('pmOrp')) $('pmOrp').onclick = async function () {
+        if (!(await askConfirm('주인 없는 사진 ' + a.orphan.n + '장(' + bkSize(a.orphan.bytes) + ')을 지울까요?\n이미 지운 과제에 딸렸던 사진이라 되돌릴 수 없습니다.', { title: '주인 없는 사진', ok: '지우기', danger: true }))) { photoManagePopup(); return; }
+        var r = await txWrite('photos', function (st) { a.orphan.ids.forEach(function (id) { st.delete(id); }); });
+        toast(r.ok ? '사진 ' + a.orphan.n + '장 지움 · ' + bkSize(a.orphan.bytes) + ' 확보' : '지우지 못했습니다');
+        photoManagePopup();
+      };
     }
   }
 
@@ -1301,6 +1784,7 @@
     if (view !== 'collect') { S.traitEdit = false; S.traitEditFrom = null; }
     navSlide(S.view, view, function () { goNow(view); });
   }
+  var VIEW_NEEDS_VALS = { collect: 1, analysis: 1, export: 1 };
   function goNow(view) {
     S.view = view;
     ['home', 'collect', 'export', 'settings', 'new', 'genedit', 'analysis', 'bulk', 'ocr', 'photo', 'draw', 'voice', 'write', 'signup'].forEach(function (v) {
@@ -1308,7 +1792,15 @@
     });
     document.querySelectorAll('#tabbar .tab').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-view') === view); });
     $('tabbar').classList.toggle('hidden', view === 'signup');
-    renderCurrent();
+    if (VIEW_NEEDS_VALS[view] && !valsReady()) {
+      // 값이 아직 안 올라왔다 — 빈 화면을 보여 주면 자료가 없어진 줄 안다
+      var vv = $('view-' + view);
+      if (vv) vv.innerHTML = '<div style="padding:70px 24px;text-align:center;color:var(--text-muted)">' +
+        '<div style="font-size:14px;font-weight:600;color:var(--text-primary)">조사값을 불러오는 중…</div>' +
+        '<div style="font-size:12px;margin-top:8px">기록이 많으면 몇 초 걸립니다</div></div>';
+      var want = view;
+      ensureVals().then(function () { if (S.view === want) renderCurrent(); });
+    } else renderCurrent();
     try { window.dispatchEvent(new Event('cm-nav')); } catch (e) {}
     window.scrollTo(0, 0);
   }
@@ -1656,6 +2148,29 @@
   function ico(name, color, size) { return '<i class="ti ti-' + name + '" style="font-size:' + (size || 16) + 'px;color:' + color + '"></i>'; }
   function tm(ts) { var d = new Date(ts); return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); }
   function bkWhen(ts) { var d = new Date(ts); return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + tm(ts); }
+  function sameDay(a, b) {
+    if (!a || !b) return false;
+    var x = new Date(a), y = new Date(b);
+    return x.getFullYear() === y.getFullYear() && x.getMonth() === y.getMonth() && x.getDate() === y.getDate();
+  }
+  function bkToday() { return sameDay(S.lastBackup, Date.now()); }
+  /* 하루에 한 번 자동 백업.
+     **조용히 할 수 있을 때만** 한다 — 저장할 폴더를 정해 두었거나(데스크톱) 안드로이드 앱일 때.
+     폰 브라우저에서는 백업이 '다운로드' 라서 자동으로 하면 파일이 쏟아진다. 그때는 홈 카드에
+     '오늘 백업 안 됨' 만 보여 주고 사용자가 누르게 둔다. */
+  function canBackupQuietly() {
+    return !!(window.CM_NATIVE || S._bkDirReady);
+  }
+  async function autoBackupDaily() {
+    try {
+      if (bkToday()) return;
+      if (!(S.bkPending > 0)) return;                 // 새로 저장한 것이 없으면 건너뛴다
+      if (!canBackupQuietly()) return;
+      if (S._autoBk) return; S._autoBk = 1;
+      await startBackup(true);                        // 조용히
+      S._autoBk = 0;
+    } catch (e) { S._autoBk = 0; }
+  }
 
   function homeEmptyHTML() {
     return '<div style="display:flex;align-items:center;gap:11px;padding:16px 16px 10px"><div style="width:40px;height:40px;border-radius:11px;background:var(--green);display:flex;align-items:center;justify-content:center;flex:0 0 auto">' + ico('plant-2', 'var(--on-green)', 23) + '</div><div style="flex:1"><div style="font-size:18px;font-weight:700">Crop Memo Pro</div><div style="font-size:11px;color:var(--text-muted)">종자연구소 야장 · 버전정보 ' + APP_VERSION + '</div></div><button class="btn" id="heGear" style="width:38px;height:38px;display:flex;align-items:center;justify-content:center;border-radius:10px">' + ico('settings', 'var(--text-secondary)', 20) + '</button></div>' +
@@ -1705,7 +2220,10 @@
     var ids = p.items.map(function (it) { return it.g.id; });
     S.gens = S.gens.filter(function (g) { return ids.indexOf(g.id) < 0; });
     if (S.genIdx >= S.gens.length) S.genIdx = Math.max(0, S.gens.length - 1);
-    obsAll().then(function (all) { var st = os('obs', 'readwrite'); all.forEach(function (r) { if (ids.indexOf(r.genId) >= 0) st.delete(r.k); }); });
+    // 조사값과 **사진**을 함께 지운다. 예전에는 사진이 그대로 남아 저장공간을 영영 차지했다.
+    var delP = obsAll().then(function (all) {
+      return txWrite('obs', function (st) { all.forEach(function (r) { if (ids.indexOf(r.genId) >= 0) st.delete(r.k); }); });
+    }).then(function () { return deletePhotosOfGens(ids); });
     var wasHome = S.view === 'home';
     kvSet('gens', S.gens).then(function () {
       if (S.gens.length) { var g2 = curGen(); S.lineIdx = 0; S.indiv = 1; S.date = g2.surveyDates[g2.surveyDates.length - 1]; S.trait = g2.traits[0] ? g2.traits[0].id : null; }
@@ -1715,6 +2233,7 @@
         else go('home');
       });
     });
+    delP.then(function (n) { if (n) toast('과제 삭제됨 · 사진 ' + n + '장도 지움'); });
     toast('과제 삭제됨');
   }
   async function deleteGen(i) {
@@ -1722,9 +2241,11 @@
     if (!(await askConfirm('"' + g.projName + ' · ' + g.label + '"을(를) 삭제할까요?\n수집한 데이터도 함께 삭제됩니다.', { title: '세대 삭제', danger: true, ok: '삭제' }))) return;
     var gid = g.id; S.gens.splice(i, 1);
     if (S.genIdx >= S.gens.length) S.genIdx = S.gens.length - 1; if (S.genIdx < 0) S.genIdx = 0;
-    obsAll().then(function (all) { var st = os('obs', 'readwrite'); all.forEach(function (r) { if (r.genId === gid) st.delete(r.k); }); });
+    obsAll().then(function (all) {
+      return txWrite('obs', function (st) { all.forEach(function (r) { if (r.genId === gid) st.delete(r.k); }); });
+    }).then(function () { return deletePhotosOfGens([gid]); });
     kvSet('gens', S.gens).then(function () {
-      if (S.gens.length) { var g2 = curGen(); S.lineIdx = 0; S.indiv = 1; S.date = g2.surveyDates[g2.surveyDates.length - 1]; S.trait = g2.traits[0].id; }
+      if (S.gens.length) { var g2 = curGen(); S.lineIdx = 0; S.indiv = 1; S.date = (g2.surveyDates && g2.surveyDates[g2.surveyDates.length - 1]) || todayStr(); S.trait = (g2.traits && g2.traits[0]) ? g2.traits[0].id : null; }
       loadVals().then(function () { updatePending(); go('home'); });
     });
     toast('삭제됨');
@@ -2260,7 +2781,7 @@
     if (!S.gens.length) { v.innerHTML = homeEmptyHTML(); if ($('heGear')) $('heGear').onclick = function () { go('settings'); }; if ($('heNew')) $('heNew').onclick = function () { startNew(); }; if ($('heLoad')) $('heLoad').onclick = function () { importPopup(); }; return; }
     var g = curGen(), l = curLine();
     var hc = projCounts(projectOf(curProjKey()));
-    var doneToday = Object.keys(S.vals).length; // rough
+    var pr = projProgress();
     v.innerHTML =
       '<div style="display:flex;align-items:center;gap:11px;padding:16px 16px 10px">' +
         '<div style="width:40px;height:40px;border-radius:11px;background:var(--green);display:flex;align-items:center;justify-content:center;flex:0 0 auto">' + ico('plant-2', 'var(--on-green)', 23) + '</div>' +
@@ -2272,7 +2793,9 @@
       '<div id="bkCard" style="margin:8px 14px 0;padding:12px 13px;border-radius:12px;background:var(--surface-1);border:0.5px solid var(--border);display:flex;align-items:center;gap:11px;cursor:pointer">' +
         ico('device-floppy', 'var(--green-d)', 24) +
         '<div style="flex:1"><div style="font-size:13px;font-weight:600">기기 백업</div>' +
-          '<div style="font-size:11px;color:var(--text-muted);margin-top:1px">' + (S.lastBackup ? '마지막 백업 ' + bkWhen(S.lastBackup) : '다운로드 폴더 · CropMemo') + '</div></div>' +
+          '<div style="font-size:11px;color:' + (bkToday() ? 'var(--green-d)' : 'var(--text-muted)') + ';margin-top:1px">' +
+            (bkToday() ? '오늘 백업됨 · ' + bkWhen(S.lastBackup)
+                       : (S.lastBackup ? '마지막 백업 ' + bkWhen(S.lastBackup) + (S.bkPending ? ' · 그 뒤 ' + S.bkPending + '건' : '') : '다운로드 폴더 · CropMemo')) + '</div></div>' +
         ico('chevron-right', 'var(--text-muted)', 18) +
       '</div>' +
       '<div style="margin:14px 14px 0;padding:14px;border-radius:14px;background:var(--green-t);border:0.5px solid var(--green-tbr)">' +
@@ -2281,6 +2804,12 @@
           '<div style="width:44px;height:44px;border-radius:10px;background:var(--surface-2);display:flex;align-items:center;justify-content:center;flex:0 0 auto"><span style="font-size:15px;font-weight:700;color:var(--green-ink)">' + esc(g.label) + '</span></div>' +
           '<div style="flex:1"><div style="font-size:14px;font-weight:600">' + esc(g.projName) + '</div><div style="font-size:12px;color:var(--text-secondary);margin-top:1px">' + esc(l.label) + ' · 개체 <b>' + S.indiv + '</b>/' + l.indivTotal + ' · 조합 <b>' + hc.comb + '</b> · 계통 <b>' + hc.line + '</b></div></div>' +
         '</div>' +
+        (pr && pr.total ? '<div style="margin-top:11px">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--green-d)">' +
+            '<span>' + esc(S.date) + ' 조사 진행</span><span><b>' + pr.done + '</b> / ' + pr.total + ' 개체 · ' + pr.pct + '%</span></div>' +
+          '<div style="height:7px;border-radius:4px;background:var(--surface-2);margin-top:5px;overflow:hidden">' +
+            '<div style="height:100%;width:' + pr.pct + '%;background:var(--green);border-radius:4px"></div></div>' +
+        '</div>' : '') +
         '<button class="btn primary" id="hResume" style="width:100%;height:50px;font-size:15px;display:flex;align-items:center;justify-content:center;gap:7px;margin-top:12px">' + ico('clipboard-list', 'var(--on-green)', 20) + ' 야장 수집 계속</button>' +
       '</div>' +
       '<div style="display:flex;gap:8px;margin:14px 14px 0">' +
@@ -2323,7 +2852,90 @@
     function statP() { return '<div style="flex:1;min-width:0;background:var(--amber-bg);border-radius:11px;padding:10px 8px"><div style="font-size:19px;font-weight:600;color:var(--amber-ink)" data-pending>' + S.pending + '</div><div style="font-size:11px;color:var(--amber);margin-top:1px">미동기화</div></div>'; }
   }
 
+  /* 조사 진행률 — 지금 과제의 이번 조사일에 값이 하나라도 들어간 개체 수.
+     값은 이미 올라와 있어(S.vals) 기기를 읽지 않는다. */
+  function projProgress() {
+    if (!valsReady()) return null;
+    var key = curProjKey(), done = 0, total = 0, date = S.date;
+    S.gens.forEach(function (g) {
+      if (projKeyOf(g) !== key) return;
+      var ts = g.traits || [];
+      (g.lines || []).forEach(function (l) {
+        for (var iv = 1; iv <= (l.indivTotal || 0); iv++) {
+          total++;
+          for (var i = 0; i < ts.length; i++) {
+            var v = S.vals[g.id + ':' + l.id + ':' + iv + ':' + ts[i].id + '@' + date];
+            if (v != null && v !== '') { done++; break; }
+          }
+        }
+      });
+    });
+    return { done: done, total: total, pct: total ? Math.round(done / total * 100) : 0, date: date };
+  }
+  // 이번 조사일에 아직 값이 없는 개체들
+  function missingCells() {
+    var key = curProjKey(), out = [], date = S.date;
+    S.gens.forEach(function (g, gi) {
+      if (projKeyOf(g) !== key) return;
+      var ts = g.traits || [];
+      (g.lines || []).forEach(function (l, li) {
+        for (var iv = 1; iv <= (l.indivTotal || 0); iv++) {
+          var has = false;
+          for (var i = 0; i < ts.length; i++) {
+            var v = S.vals[g.id + ':' + l.id + ':' + iv + ':' + ts[i].id + '@' + date];
+            if (v != null && v !== '') { has = true; break; }
+          }
+          if (!has) out.push({ gi: gi, li: li, iv: iv, label: l.label, gen: g.label });
+        }
+      });
+    });
+    return out;
+  }
+  function missingPopup() {
+    if (!valsReady()) { toast('조사값을 불러오는 중입니다'); return; }
+    var miss = missingCells(), pr = projProgress();
+    var head = '<div class="ovl-title">' + ico('search', 'var(--green-d)', 18) + ' 빠진 칸 찾기</div>';
+    if (!miss.length) {
+      openOverlay(head + '<div class="ovl-msg"><b>' + esc(S.date) + '</b> 조사는 빠진 칸이 없습니다.<br>개체 ' + (pr ? pr.total : 0) + '개 모두 값이 들어 있습니다.</div>' +
+        '<div class="ovl-btns"><button class="btn primary" id="mcClose">확인</button></div>');
+      $('mcClose').onclick = closeOverlay; return;
+    }
+    // 라벨번호별로 묶어 보여 준다
+    var byLab = [], seen = {};
+    miss.forEach(function (m) {
+      var k = m.gi + '|' + m.li;
+      if (!seen[k]) { seen[k] = { gi: m.gi, li: m.li, label: m.label, gen: m.gen, ivs: [] }; byLab.push(seen[k]); }
+      seen[k].ivs.push(m.iv);
+    });
+    var rows = byLab.slice(0, 80).map(function (r) {
+      return '<div class="mcRow" data-g="' + r.gi + '" data-l="' + r.li + '" data-i="' + r.ivs[0] + '" style="display:flex;align-items:center;gap:9px;padding:9px 2px;border-top:1px solid var(--border);cursor:pointer">' +
+        '<div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:600;color:var(--text-primary)">' + esc(r.label) + '<span style="font-size:10.5px;color:var(--text-muted);font-weight:400;margin-left:6px">' + esc(r.gen) + '</span></div>' +
+        '<div style="font-size:11px;color:var(--text-muted);margin-top:1px">개체 ' + r.ivs.slice(0, 12).join(', ') + (r.ivs.length > 12 ? ' 외 ' + (r.ivs.length - 12) + '개' : '') + '</div></div>' +
+        ico('chevron-right', 'var(--text-muted)', 16) + '</div>';
+    }).join('');
+    openOverlay(head +
+      '<div class="ovl-msg"><b>' + esc(S.date) + '</b> 조사 · 아직 값이 없는 개체 <b style="color:var(--amber-ink)">' + miss.length + '개</b>' +
+        (pr ? ' (전체 ' + pr.total + '개 중 ' + pr.done + '개 완료)' : '') + '</div>' +
+      '<div style="max-height:46vh;overflow:auto;margin-top:4px">' + rows +
+        (byLab.length > 80 ? '<div style="padding:9px 2px;font-size:11px;color:var(--text-muted)">… 라벨번호 ' + (byLab.length - 80) + '개 더</div>' : '') + '</div>' +
+      '<div style="font-size:11px;color:var(--text-muted);margin-top:9px">줄을 누르면 그 개체로 바로 갑니다.</div>' +
+      '<div class="ovl-btns"><button class="btn" id="mcClose">닫기</button></div>');
+    $('mcClose').onclick = closeOverlay;
+    document.querySelectorAll('.mcRow').forEach(function (r) {
+      r.onclick = function () {
+        closeOverlay();
+        S.genIdx = +r.getAttribute('data-g'); S.lineIdx = +r.getAttribute('data-l'); S.indiv = +r.getAttribute('data-i');
+        var g2 = curGen();
+        if (!traitById(S.trait)) S.trait = (g2.traits[0] || {}).id || null;
+        go('collect');
+      };
+    });
+  }
+
   // ---------- COLLECT ----------
+  function wireMissBtn() {
+    var b = $('cMiss'); if (b) b.onclick = function () { missingPopup(); };
+  }
   function renderCollect() {
     var g = curGen(), l = curLine();
     if (S.traitEdit) { renderTraitEditor(); return; }
@@ -2411,8 +3023,13 @@
           esc(genRole(g.label)) + ' 세대</span>'
       : '';
     bar.style.padding = '8px 12px 0';
+    var pr = projProgress();
+    var prTag = pr ? '<button class="btn" id="cMiss" style="flex:0 0 auto;padding:3px 9px;font-size:10.5px;display:inline-flex;align-items:center;gap:4px;border-radius:12px">' +
+        '<b style="color:' + (pr.done >= pr.total ? 'var(--green-ink)' : 'var(--text-primary)') + '">' + pr.done + '/' + pr.total + '</b>' +
+        '<span style="color:var(--text-muted)">' + (pr.done >= pr.total ? '다 됨' : '빠진 칸') + '</span></button>' : '';
+    setTimeout(wireMissBtn, 0);
     bar.innerHTML =
-      '<div style="display:flex;align-items:center;gap:8px">' +
+      '<div style="display:flex;align-items:center;gap:8px">' + prTag +
         '<span style="flex:1;min-width:0;font-size:11px;color:var(--text-secondary)">' +
           ico('list-numbers', 'var(--green)', 13) + ' 라벨번호 <b style="color:var(--green-ink)">' + (pos + 1) + '</b> / ' + seq.length +
           (p && p.items.length > 1 ? ' <span style="color:var(--text-muted)">· 세대 ' + p.items.length + '개를 이어서</span>' : '') +
@@ -3289,6 +3906,12 @@
       return LIGHT_HEX[k] || '#1B1E19';
     });
   }
+  /* 화면에 맞춰 그래프를 넣는다.
+     예전에는 height="auto" 로 바꿨는데 SVG 속성에는 쓸 수 없는 값이라
+     그릴 때마다 콘솔에 오류가 났다. 크기는 style 로 넘기고 viewBox 가 비율을 맡는다. */
+  function svgFit(svgStr) {
+    return String(svgStr || '').replace(/width="\d+" height="\d+"/, 'style="width:100%;height:auto;display:block"');
+  }
   function svgToPng(svgStr, w, h, filename) {
     svgStr = svgLight(svgStr);
     try {
@@ -3488,7 +4111,7 @@
       '<div style="font-size:11px;color:var(--text-muted);margin-top:10px;line-height:1.6">논문용 스타일(흰 배경·검은 축)로 저장됩니다. 화면이 어두울 때는 화면에서만 어둡게 보이고, 저장하는 그림은 늘 흰 배경입니다. 히스토그램은 평균선, 박스플롯은 ANOVA·t검정 p값, 산점도는 회귀선·95% 신뢰구간과 상관계수 R·p를 표시합니다.' + (c.type === 'box' && (c.group || 'rep') === 'line' ? ' 계통이 많으면 앞 12개만 표시됩니다.' : '') + '</div>';
     var svg = null;
     try { svg = currentChartSVG(); } catch (e) { svg = null; }
-    $('chWrap').innerHTML = svg ? '<div style="min-width:520px">' + svg.replace(/width="\d+" height="\d+"/, 'width="100%" height="auto"') + '</div>'
+    $('chWrap').innerHTML = svg ? '<div style="min-width:520px">' + svgFit(svg) + '</div>'
       : '<div style="padding:36px 12px;text-align:center;color:var(--text-muted);font-size:13px">그릴 데이터가 부족합니다' + (c.type === 'scatter' ? '<br>두 형질에 모두 값이 있는 개체가 3개 이상 필요합니다.' : '') + '</div>';
     document.querySelectorAll('.chType').forEach(function (b) { b.onclick = function () { c.type = b.getAttribute('data-t'); renderAnBody(); }; });
     document.querySelectorAll('.chFac').forEach(function (b) { b.onclick = function () { c.facet = b.getAttribute('data-f'); renderAnBody(); }; });
@@ -3511,7 +4134,7 @@
     if ($('chArrPrev')) {
       var cols = S.chartCols || 2, comb = combineCharts(S.chartSet, cols);
       var rowsN = Math.ceil(S.chartSet.length / Math.min(2, cols));
-      $('chArrPrev').innerHTML = comb ? '<div style="min-width:520px">' + comb.replace(/width="\d+" height="\d+"/, 'width="100%" height="auto"') + '</div>' : '';
+      $('chArrPrev').innerHTML = comb ? '<div style="min-width:520px">' + svgFit(comb) + '</div>' : '';
       if ($('chArrPng')) $('chArrPng').onclick = function () { svgToPng(comb, CW * Math.min(2, cols), CH * rowsN, arrangeFileName('png')); };
       if ($('chArrSvg')) $('chArrSvg').onclick = function () { downloadBlob(new Blob([svgLight(comb)], { type: 'image/svg+xml;charset=utf-8' }), arrangeFileName('svg')); toast('SVG 저장됨'); };
     }
@@ -3750,8 +4373,17 @@
     });
     box.addEventListener('pointermove', function (e) { if (dragging) { e.preventDefault(); move(e.clientX, e.clientY); } });
     box.addEventListener('touchmove', function (e) { if (dragging) { var t = e.touches[0]; if (t) { e.preventDefault(); move(t.clientX, t.clientY); } } }, { passive: false });
-    document.addEventListener('pointerup', end);
-    document.addEventListener('touchend', end);
+    /* 화면을 다시 그릴 때마다 document 에 리스너를 더하면 앱을 끌 때까지 쌓인다
+       (전에는 '전체 ↔ 일부' 를 10번 오가면 11개가 됐다). 다른 끌기 기능들과 같은 방식으로
+       한 번만 걸고, 지금 화면의 함수를 S._anPickEnd 로 바꿔 끼운다. */
+    S._anPickEnd = end;
+    if (!S._anPickBound) {
+      S._anPickBound = true;
+      var fire = function () { if (S._anPickEnd) S._anPickEnd(); };
+      document.addEventListener('pointerup', fire);
+      document.addEventListener('touchend', fire);
+      document.addEventListener('pointercancel', fire);
+    }
   }
   function renderAnPills() {
     var g = curGen(), p = $('anPills'); p.innerHTML = '';
@@ -5001,7 +5633,8 @@
         '<div style="font-size:13px;font-weight:600">야장 저장 사진 화질</div>' +
         '<div style="font-size:11px;color:var(--text-muted);margin-top:2px">촬영한 사진을 기기에 저장할 때의 화질입니다</div>' +
         qTiles('sPhotoQ', st.photoQ || 'orig') +
-        '<div style="font-size:11px;color:var(--text-muted);margin-top:8px" id="sStore">기기 저장 사용량 확인 중…</div>'
+        '<div style="font-size:11px;color:var(--text-muted);margin-top:8px" id="sStore">기기 저장 사용량 확인 중…</div>' +
+        '<button class="btn" id="sPhotoMan" style="width:100%;height:42px;font-size:13px;margin-top:9px;background:var(--surface-2);display:flex;align-items:center;justify-content:center;gap:6px">' + ico('photo', 'var(--text-primary)', 16) + ' 사진 용량 관리</button>'
       ) +
       card(
         '<div style="font-size:13px;font-weight:600">화면 색</div>' +
@@ -5074,14 +5707,18 @@
       navigator.storage.estimate().then(function (e) {
         var el = $('sStore'); if (!el) return;
         var used = (e.usage || 0) / 1048576, quota = (e.quota || 0) / 1048576;
+        var prot = (S.persisted === true) ? ' · 기기 보호됨 ✓' : (S.persisted === false ? ' · 보호 안 됨' : '');
         el.textContent = '기기 저장 사용량 ' + (used > 1024 ? (used / 1024).toFixed(1) + 'GB' : used.toFixed(1) + 'MB') +
-          (quota ? ' / 사용 가능 ' + (quota > 1024 ? (quota / 1024).toFixed(1) + 'GB' : quota.toFixed(0) + 'MB') : '');
+          (quota ? ' / 사용 가능 ' + (quota > 1024 ? (quota / 1024).toFixed(1) + 'GB' : quota.toFixed(0) + 'MB') : '') + prot;
+        el.title = (S.persisted === true) ? '저장공간이 모자라도 이 앱의 자료는 브라우저가 지우지 않습니다'
+                 : '브라우저가 저장공간을 정리할 때 이 앱의 자료가 지워질 수 있습니다';
       }).catch(function () {});
     }
     [].forEach.call(document.querySelectorAll('.sTheme'), function (b) {
       b.onclick = function () { applyTheme(b.getAttribute('data-t')); renderSettings(); };
     });
     $('sHaptic').onclick = function () { st.haptic = (st.haptic === false); this.classList.toggle('on', st.haptic !== false); kvSet('settings', st); if (st.haptic !== false) haptic(25); };
+    if ($('sPhotoMan')) $('sPhotoMan').onclick = function () { photoManagePopup(); };
     if ($('sGuide')) $('sGuide').onclick = function () { openGuide(); };
     if ($('sUser')) $('sUser').onclick = function () { go('signup'); };
     if ($('sUserChk')) $('sUserChk').onclick = function () {
@@ -6051,7 +6688,7 @@
   function userApi() { return (USER_API || (S.settings && S.settings.userUrl) || '').trim(); }
   function postUser(payload) {
     var url = userApi(); if (!url) return Promise.reject(new Error('no-url'));
-    return fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(payload) })
+    return fetchT(url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(payload) })
       .then(function (r) { return r.json(); });
   }
   function validEmail(v) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v || '').trim()); }
@@ -6161,7 +6798,7 @@
     window.addEventListener('cm-nav', function () { armBack(1); });
     // 브라우저 탭·창을 닫을 때 — 백업 안 된 자료가 있을 때만 확인창이 뜬다
     window.addEventListener('beforeunload', function (e) {
-      if (S._exitOk || S._exiting || !(S.bkPending > 0)) return;
+      if (S._exitOk || S._exiting || !((S.bkPending > 0) || (S.retryQ || []).length)) return;
       e.preventDefault(); e.returnValue = '';
     });
   }
@@ -6234,9 +6871,28 @@
     $('gsYes').onclick = function () { closeOverlay(); if (S._geSave) S._geSave(); else go('home'); };
   }
 
+  /* 색인을 만드는 동안(버전 3으로 올라가는 첫 실행) 빈 화면으로 멈춘 것처럼 보이지 않게 한다.
+     조사값 28만 건에서 약 27초 걸렸다 — 한 번만 든다. */
+  function bootBusy(kind) {
+    var v = document.getElementById('view-home'); if (!v) return;
+    S._bootBusy = 1; v.classList.add('on');
+    var blocked = (kind === 'blocked');
+    v.innerHTML = '<div style="padding:70px 26px;text-align:center">' +
+      '<div style="width:64px;height:64px;border-radius:18px;background:var(--green-t);display:flex;align-items:center;justify-content:center;margin:0 auto 18px">' +
+        ico(blocked ? 'alert-triangle' : 'database-import', 'var(--green)', 30) + '</div>' +
+      '<div style="font-size:16.5px;font-weight:700">' + (blocked ? '다른 탭에서 이 앱이 열려 있습니다' : '저장 구조를 정리하는 중…') + '</div>' +
+      '<div style="font-size:12.5px;color:var(--text-muted);margin-top:10px;line-height:1.75">' +
+        (blocked ? '다른 탭을 닫으면 이어서 진행됩니다.'
+                 : '처음 한 번만 걸립니다. <b>조사한 자료는 그대로 있습니다.</b><br>' +
+                   '기록이 많으면 1분 넘게 걸릴 수 있으니 <b>앱을 닫지 마세요.</b><br><br>' +
+                   '<span style="font-size:11.5px">끝나고 나면 앱이 훨씬 빨리 열립니다.</span>') +
+      '</div></div>';
+  }
   async function boot() {
     try {
-      DB = await idb();
+      DB = await idb(bootBusy);
+      wireDB();
+      ensurePersist();                     // 기다리지 않는다 — 앱 여는 속도에 영향 없음
       try { await odHandleRedirect(); } catch (e) {}
       var gens = await kvGet('gens'); if (!gens) { gens = seedGens(); await kvSet('gens', gens); }
       var mig = false;
@@ -6270,19 +6926,27 @@
       if (S.genIdx >= S.gens.length) S.genIdx = 0;
       var g = curGen();
       if (g) { S.date = (g.surveyDates && g.surveyDates[g.surveyDates.length - 1]) || todayStr(); S.trait = (g.traits && g.traits[0]) ? g.traits[0].id : null; }
-      await loadVals();
-      await updatePending();
+      await updatePending();               // 색인으로 세므로 금방 끝난다
       document.querySelectorAll('#tabbar .tab').forEach(function (b) { b.onclick = function () { go(b.getAttribute('data-view')); }; });
       window.addEventListener('online', onNet); window.addEventListener('offline', onNet);
       document.addEventListener('pointerdown', function (e) { var t = e.target; if (t && t.closest && t.closest('button,.btn,.key,.pill,.sw,.tab,.mm')) haptic(12); }, { passive: true });
       S.user = await kvGet('user') || null;
       go('home');
+      /* 조사값은 홈을 그린 뒤에 뒤에서 올린다.
+         IndexedDB 는 같은 저장소의 거래를 줄 세우므로, 먼저 걸면 위의 건수 세기까지 기다리게 된다.
+         홈 화면은 값이 없어도 그려지고, 조사·분석으로 들어갈 때 ensureVals() 가 기다려 준다. */
+      loadVals();
       setupBack();
       // 첫 실행이면 사용 가이드를 띄우고, 가이드가 끝나면 사용자 등록 화면으로 넘어간다
       if (!(await kvGet('guideSeen'))) setTimeout(openGuide, 450);
       else if (!S.user || !S.user.email) go('signup');
       else guardUser();
       if (navigator.onLine && S.settings.syncOn !== false && S.settings.syncUrl) trySync(true);
+      // 하루 한 번 자동 백업 — 조용히 할 수 있을 때만 (폴더를 정해 두었거나 안드로이드 앱)
+      checkBackupDir().then(function () {
+        if (S.view === 'home') renderHome();
+        setTimeout(function () { autoBackupDaily().then(function () { if (S.view === 'home') renderHome(); }); }, 2500);
+      });
     } catch (err) { showBootError(err); }
   }
   function showBootError(err) {
