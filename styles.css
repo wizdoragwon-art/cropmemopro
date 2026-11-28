@@ -320,3 +320,50 @@ html.cm-sliding.cm-back::view-transition-new(root){animation-name:cmSlideInBack}
 .toast .tbtn{border:0;background:rgba(255,255,255,.2);color:inherit;font-family:inherit;font-size:12.5px;
   font-weight:700;padding:6px 12px;border-radius:14px;cursor:pointer;flex:0 0 auto}
 .toast .tbtn:active{background:rgba(255,255,255,.34)}
+
+/* ===== 기기 백업 진행 — 전체 화면 (26.11.27) =====
+   예전에는 작은 팝업에 과제 번호만 보였다. 이제 전체 기준 퍼센트와
+   사진·야장·과제 수를 함께 보여 주고, 중단할 수 있다. */
+.ovl.bkfull-ovl{padding:0;background:var(--bg)}
+.ovl.bkfull-ovl .ovl-box{max-width:none;width:100%;height:100%;border-radius:0;border:0;
+  box-shadow:none;padding:0;background:var(--bg)}
+.bkfull{display:flex;flex-direction:column;height:100%;padding:30px 24px 26px;
+  padding-top:calc(30px + env(safe-area-inset-top));padding-bottom:calc(26px + env(safe-area-inset-bottom))}
+.bkhead{display:flex;align-items:center;gap:9px;font-size:13.5px;font-weight:600;color:var(--text-secondary);flex:0 0 auto}
+.bkico{width:30px;height:30px;border-radius:9px;background:var(--green-t);display:flex;align-items:center;justify-content:center;flex:0 0 auto}
+.bkmid{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;justify-content:center}
+.bkpct{font-size:52px;font-weight:700;letter-spacing:-.03em;line-height:1}
+.bkpct small{font-size:22px;font-weight:600;color:var(--text-muted);margin-left:3px}
+.bkbar{height:10px;border-radius:6px;background:var(--surface-1);overflow:hidden;margin-top:14px;border:0.5px solid var(--border)}
+.bkbar>i{display:block;height:100%;width:0;background:var(--green);border-radius:6px;transition:width .3s}
+.bkcnt{display:flex;gap:9px;margin-top:16px}
+.bkcell{flex:1;min-width:0;background:var(--surface-2);border:0.5px solid var(--border);border-radius:11px;padding:10px 9px}
+.bkcell b{display:block;font-size:17px;font-weight:700}
+.bkcell b em{font-size:11px;color:var(--text-muted);font-weight:400;font-style:normal}
+.bkcell span{display:block;font-size:10.5px;color:var(--text-muted);margin-top:2px}
+.bkcur{margin-top:16px;background:var(--surface-2);border:0.5px solid var(--border);border-radius:11px;padding:11px 12px}
+.bkcur .k{font-size:10.5px;color:var(--green-d);font-weight:600}
+.bkcur .v{font-size:13px;font-weight:600;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bkcur .s{font-size:11px;color:var(--text-muted);margin-top:2px;min-height:14px}
+.bktime{display:flex;justify-content:space-between;font-size:11.5px;color:var(--text-muted);margin-top:14px}
+.bkfoot{flex:0 0 auto;font-size:11.5px;color:var(--text-muted);text-align:center;line-height:1.6}
+.bkstop{flex:0 0 auto;width:100%;height:44px;margin-top:12px;border:0.5px solid var(--border-strong);
+  border-radius:10px;background:var(--surface-2);color:var(--text-secondary);font-family:inherit;font-size:13.5px;cursor:pointer}
+.bkstop:active{background:var(--surface-1)}
+.bkdone{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:11px;padding:30px}
+.bkdone .ic{width:66px;height:66px;border-radius:19px;background:var(--green);display:flex;align-items:center;justify-content:center}
+.bkdone .t{font-size:19px;font-weight:700;color:var(--green-ink)}
+.bkdone .s{font-size:12.5px;color:var(--text-secondary);text-align:center;line-height:1.75}
+
+/* ===== 기다리는 동안 보여 주는 기능 소개 (26.11.28) ===== */
+.tipslot{margin-top:14px;min-height:0}
+.tipc{background:var(--surface-2);border:0.5px solid var(--border);border-radius:13px;padding:13px 14px;
+  animation:tipIn .45s cubic-bezier(.32,.72,0,1) both;user-select:none;-webkit-user-select:none}
+@keyframes tipIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.tipc .cat{display:inline-block;font-size:9.5px;font-weight:700;padding:2px 8px;border-radius:9px;color:#fff}
+.tipc .ti{font-size:13.5px;font-weight:700;margin-top:7px}
+.tipc .bd{font-size:11.5px;color:var(--text-secondary);line-height:1.7;margin-top:4px}
+.tipc .bd b{color:var(--text-primary)}
+.tipdots{display:flex;gap:4px;justify-content:center;margin-top:9px}
+.tipdots i{width:5px;height:5px;border-radius:50%;background:var(--border-strong);display:block;transition:width .2s}
+.tipdots i.on{background:var(--green);width:13px;border-radius:3px}

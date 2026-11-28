@@ -5,7 +5,7 @@
 
   // ===== 버전 =====
   // 앱을 업데이트할 때 이 날짜만 바꾸면 홈 화면의 버전정보가 갱신됩니다. (형식: 연.월.일 — 26.8.8 = 2026년 8월 8일)
-  var APP_VERSION = '26.11.27 07:39';
+  var APP_VERSION = '26.11.28 19:55';
 
   /* ===== 화면 색 — 자동(휴대폰 설정) · 밝게 · 어둡게 ===== */
   var THEME_KEY = 'cmTheme';
@@ -1437,22 +1437,42 @@
     var phIdx = await photoIndexByGen();
     var ps = projects();
     if (!ps.length) return null;
+    /* 막대가 고르게 움직이도록 **만들기 전에 전체 개수를 센다.**
+       사진 수는 phIdx 로 바로 알 수 있고, 야장은 과제마다 라벨목록 1개 +
+       조사값이 있으면 CSV·엑셀 2개가 더 생긴다. */
+    var hasObs = {};
+    allObs.forEach(function (r) { hasObs[r.genId] = 1; });
+    var totPhoto = 0, totSheet = 0;
+    ps.forEach(function (p) {
+      var any = false;
+      p.items.forEach(function (it) {
+        totPhoto += (phIdx[it.g.id] || []).length;
+        if (hasObs[it.g.id]) any = true;
+      });
+      totSheet += 1 + (any ? 2 : 0);
+    });
+    if (BKP) bkTotals(totPhoto, totSheet, ps.length);
     var stamp = ymd(), files = [], summary = [], nCsv = 0, nImg = 0, bytes = 0, nFiles = 0;
     for (var i = 0; i < ps.length; i++) {
+      bkAbortCheck();
       var p = ps[i], dir = backupPathOf(p);
-      if (onStep) onStep('자료 모으는 중 · 과제 ' + (i + 1) + '/' + ps.length + '\n' + p.name, (i / ps.length) * 0.85);
+      bkSetWhat('야장·라벨목록 만드는 중', p.name, i + 1);
+      if (onStep && !BKP) onStep('자료 모으는 중 · 과제 ' + (i + 1) + '/' + ps.length + '\n' + p.name, (i / ps.length) * 0.85);
       await bkYield();
       var now = Date.now();
       var built = await buildCSV(p, allObs);
-      if (built) { files.push({ name: dir + csvFileName(p, stamp), data: txtBytes(built.csv), mtime: now }); nCsv++; }
+      if (built) { files.push({ name: dir + csvFileName(p, stamp), data: txtBytes(built.csv), mtime: now }); nCsv++; if (!sink) bkCount(false); }
       var xl = await buildXLSX(p, allObs);
-      if (xl) { files.push({ name: dir + xlsxFileName(p, stamp), data: xl.data, mtime: now }); nCsv++; }
+      if (xl) { files.push({ name: dir + xlsxFileName(p, stamp), data: xl.data, mtime: now }); nCsv++; if (!sink) bkCount(false); }
       var lab = buildLabelCSV(p);
-      if (lab) { files.push({ name: dir + labelCsvName(p, stamp), data: txtBytes(lab), mtime: now }); nCsv++; }
+      if (lab) { files.push({ name: dir + labelCsvName(p, stamp), data: txtBytes(lab), mtime: now }); nCsv++; if (!sink) bkCount(false); }
+      bkPaint();
       var imgs = await collectProjImages(p, allObs, phIdx);
       for (var j = 0; j < imgs.length; j++) {
-        try { files.push({ name: dir + '사진/' + imgs[j].name, data: dataURLtoBytes(imgs[j].url), mtime: imgs[j].ts, photo: true }); nImg++; } catch (e) {}
+        try { files.push({ name: dir + '사진/' + imgs[j].name, data: dataURLtoBytes(imgs[j].url), mtime: imgs[j].ts, photo: true }); nImg++; if (!sink) bkCount(true); } catch (e) {}
         imgs[j].url = null;   // 데이터URL 원본은 바로 놓아준다(메모리 절약)
+        // 사진이 많은 과제에서 화면이 멈춘 것처럼 보이지 않게 가끔 숨을 돌린다
+        if ((j % 10) === 9) { bkSetWhat('사진 담는 중 · ' + (j + 1) + ' / ' + imgs.length + '장'); bkAbortCheck(); await bkYield(); }
       }
       if (sink) {                                   // 폴더 저장 — 과제 하나를 다 쓰고 메모리를 비운다
         files.forEach(function (f) { bytes += f.data.length; });
@@ -1543,6 +1563,7 @@
       written: function () { return written; },
       write: async function (files, onStep) {
         for (var i = 0; i < files.length; i++) {
+          if ((i % 12) === 0) await bkYield();        // 화면이 숨 쉴 틈
           var f = files[i], d, nm;
           if (flat) { d = root; nm = flatBackupName(f.name); }
           else {
@@ -1555,14 +1576,237 @@
           var w = await fh.createWritable();
           await w.write(f.data); await w.close();
           written++; f.data = null;                    // 쓴 자료는 바로 놓아준다
-          if (onStep && (written % 3 === 0)) onStep((flat ? '폴더에 파일 저장 중 ' : '폴더에 저장 중 ') + written + '개', 0.9);
+          bkCount(!!f.photo);
+          if ((written % 3) === 0) { bkSetWhat((flat ? '폴더에 파일 저장 중 · ' : '폴더에 저장 중 · ') + written + '개'); bkAbortCheck(); }
+          if (onStep && !BKP && (written % 3 === 0)) onStep((flat ? '폴더에 파일 저장 중 ' : '폴더에 저장 중 ') + written + '개', 0.9);
         }
       }
     };
   }
 
   // ----- 진행 표시 -----
-  function backupProgress(msg) {
+  /* ===== 기기 백업 진행 화면 (26.11.27) =====
+     예전에는 막대가 **과제 번호**로만 움직였다. 과제가 5개면 다섯 번만 뛰고,
+     사진이 많은 과제에서는 한 칸에 오래 멈춰 있었다. 폴더 저장 단계는 90%에 붙박이였다.
+     이제 **파일 한 개를 쓸 때마다** 차오르고, 사진·야장·과제 수를 함께 보여 준다. */
+  /* ===== 기다리는 동안 보여 주는 기능 소개 (26.11.28) =====
+     백업·내보내기·불러오기처럼 오래 걸리는 화면의 빈 자리에 띄운다.
+     · 3초를 넘길 때부터 (금방 끝나는 일에서 한 장 깜빡이면 어수선하다)
+     · 5초마다 저절로 넘어가고, 손가락으로 좌우로 밀어도 넘어간다
+     · 순서는 열 때마다 섞는다 — 늘 같은 것만 보지 않도록 */
+  var TIP_CAT = { '조사': 'var(--green)', '분석': '#2f6fb0', '설정': 'var(--amber)', '백업': '#2E7D5B', '불러오기': '#8E7CC3' };
+  var TIPS = [
+    ['조사', '개체는 좌우로, 라벨번호는 위아래로', '야장 수집 화면에서 손가락으로 밀면 단추를 찾지 않아도 다음 개체·다음 라벨번호로 넘어갑니다.'],
+    ['조사', '빠진 칸 찾기', '세대막대의 <b>168/180</b> 을 누르면 이번 조사일에 값이 없는 개체만 모아 보여 줍니다. 줄을 누르면 그 개체로 바로 갑니다.'],
+    ['조사', '잘못 눌렀을 때', '이미 값이 있는 칸을 덮어쓰면 아래에 <b>되돌리기</b> 가 함께 뜹니다. 마지막 10번까지 되돌릴 수 있습니다.'],
+    ['조사', '라벨을 찍어서 읽기', '라벨번호 옆 <b>스캔</b> 으로 인쇄된 라벨을 촬영하면 글자를 읽어 채워 줍니다. 인터넷이 없어도 됩니다.'],
+    ['조사', '세대를 이어서', '한 과제에 F1·F3 이 같이 있어도 <b>한 목록</b> 으로 이어집니다. 세대가 바뀌는 자리에서는 같은 이름의 형질을 알아서 이어 줍니다.'],
+    ['조사', '선발 표시', '필드맵에서 <b>큰별</b> 은 계통 선발, <b>작은별</b> 은 개체 선발입니다. <b>선발만 보기</b> 로 고른 것만 추려 봅니다.'],
+    ['조사', '형질 순서 바꾸기', '형질 수정에서 왼쪽 <b>점 여섯 개</b> 손잡이를 잡고 끌면 순서가 바뀝니다. 자주 쓰는 형질을 위로 올려 두세요.'],
+    ['분석', '분산분석·유전력까지', '분석 → 요약·통계에서 평균·CV% 와 함께 <b>F·p 값, 유전력 H², Tukey 평균분리</b> 까지 바로 나옵니다.'],
+    ['분석', 'AUDPC', '같은 형질을 여러 날 조사했다면 <b>병 진전 곡선 아래 면적</b> 을 구해 줍니다. 개체별·라벨번호 평균 중에 고를 수 있습니다.'],
+    ['분석', '보고 싶은 계통만', '<b>분석 대상 → 일부 선택</b> 에서 라벨번호를 탭하거나 쓸어서 고르면, 그 계통만으로 통계와 그래프를 다시 냅니다.'],
+    ['분석', '그래프는 논문용으로', '히스토그램·박스플롯·산점도를 <b>흰 배경·검은 축</b> 으로 저장합니다. 화면을 어둡게 쓰셔도 저장본은 흰 배경입니다.'],
+    ['분석', '여러 장을 한 페이지에', '그래프를 <b>담아 두었다가</b> A·B·C 라벨을 붙여 한 페이지로 배치해 내보낼 수 있습니다.'],
+    ['설정', '눈이 덜 부시게', '설정 → 기기 설정 → <b>화면 색</b> 에서 <b>자동</b> 을 고르면 휴대폰 설정을 따라 저절로 어두워집니다.'],
+    ['설정', '사진이 공간을 많이 먹을 때', '설정 → <b>사진 용량 관리</b> 에서 과제별 용량을 보고, <b>이미 백업했거나 보낸 사진만</b> 골라 지울 수 있습니다.'],
+    ['설정', '사진 화질', '기본은 <b>원본</b>(한 장 2~5MB) 입니다. 공간이 빠듯하면 <b>저화질</b>(약 520KB) 로 바꿔도 조사에는 충분합니다.'],
+    ['설정', '구글 드라이브·OneDrive', '설정에서 동기화를 켜면 야장 CSV·엑셀·사진이 과제 폴더 그대로 올라갑니다. 오프라인이면 모아 두었다가 연결될 때 보냅니다.'],
+    ['백업', '파일 이름의 날짜', '백업 파일 이름의 날짜는 백업한 날이 아니라 <b>그 과제의 마지막 조사일</b> 입니다. 같은 내용이면 덮어써서 중복이 쌓이지 않습니다.'],
+    ['백업', '두 가지 야장', '<b>야장(통계 분석용).csv</b> 는 R·SPSS 에서 바로 읽히는 롱포맷, <b>야장(사용자 조사용).xlsx</b> 는 종이 야장처럼 생긴 가로 표입니다.'],
+    ['백업', '폴더를 한 번만 고르면', '저장할 폴더를 한 번 고르면 다음부터는 바로 그 폴더에 저장합니다. 이미 있는 사진은 건너뛰어 더 빨라집니다.'],
+    ['백업', '하루 한 번 저절로', '저장 폴더를 정해 두면 그날 처음 앱을 열 때 <b>조용히 백업</b> 하고 홈에 \'오늘 백업됨\' 만 보여 줍니다.'],
+    ['불러오기', '엑셀로 라벨 한 번에', '과제 수정 → <b>일괄등록</b> 에서 엑셀·CSV·PDF·<b>종이 표 사진</b> 으로 라벨번호와 개체수를 한 번에 채울 수 있습니다.'],
+    ['불러오기', '백업에서 되살리기', '홈 → <b>불러오기</b> 로 백업 ZIP·폴더·CSV 에서 과제를 그대로 되살립니다. 기기를 바꿔도 이어서 쓸 수 있습니다.']
+  ];
+  var TIP = null;
+  function tipStart() {
+    tipStop();
+    var order = [], i;
+    for (i = 0; i < TIPS.length; i++) order.push(i);
+    for (i = order.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)), t = order[i]; order[i] = order[j]; order[j] = t; }
+    TIP = { order: order, at: 0, shown: false };
+    TIP.timer = setInterval(function () {
+      if (!$('tipSlot')) { tipStop(); return; }
+      if (!TIP.shown) { TIP.shown = true; tipPaint(true); return; }   // 3초 뒤 첫 장
+      tipPaint(false, 1);
+    }, 3000);
+    // 첫 장 뒤로는 5초마다
+    TIP.timer2 = null;
+  }
+  function tipStop() {
+    if (!TIP) return;
+    clearInterval(TIP.timer); clearInterval(TIP.timer2);
+    TIP = null;
+  }
+  function tipPaint(first, step) {
+    var slot = $('tipSlot'); if (!slot || !TIP) return;
+    if (step) TIP.at = (TIP.at + step + TIP.order.length) % TIP.order.length;
+    var t = TIPS[TIP.order[TIP.at]];
+    slot.innerHTML =
+      '<div class="tipc">' +
+        '<span class="cat" style="background:' + (TIP_CAT[t[0]] || 'var(--green)') + '">' + esc(t[0]) + '</span>' +
+        '<div class="ti">' + esc(t[1]) + '</div>' +
+        '<div class="bd">' + t[2] + '</div>' +
+      '</div>' +
+      '<div class="tipdots">' + [0,1,2,3,4].map(function (_, k) { return '<i class="' + (k === (TIP.at % 5) ? 'on' : '') + '"></i>'; }).join('') + '</div>';
+    if (first) {
+      attachTipSwipe(slot);
+      clearInterval(TIP.timer);
+      TIP.timer2 = setInterval(function () {
+        if (!$('tipSlot')) { tipStop(); return; }
+        tipPaint(false, 1);
+      }, 5000);
+    }
+  }
+  // 손가락으로 좌우로 밀어 넘기기 (가이드와 같은 방식 — pointerup 만 보면 폰에서 안 먹는다)
+  function attachTipSwipe(el) {
+    if (el._sw) return; el._sw = 1;
+    el.style.touchAction = 'pan-y';
+    var x0 = null, y0 = null, dir = null, t0 = 0;
+    function start(x, y) { x0 = x; y0 = y; dir = null; t0 = Date.now(); }
+    function move(x, y, e) {
+      if (x0 == null) return;
+      var dx = x - x0, dy = y - y0;
+      if (!dir && (Math.abs(dx) > 9 || Math.abs(dy) > 9)) dir = (Math.abs(dx) > Math.abs(dy)) ? 'h' : 'v';
+      if (dir === 'h' && e && e.cancelable) e.preventDefault();
+    }
+    function end(x, y) {
+      if (x0 == null) return;
+      var dx = x - x0, dy = y - y0, dt = Date.now() - t0;
+      x0 = null;
+      if (dir !== 'h' || dt > 900) return;
+      if (Math.abs(dx) < 40 || Math.abs(dx) < Math.abs(dy) * 1.2) return;
+      if (!TIP) return;
+      tipPaint(false, dx < 0 ? 1 : -1);
+      clearInterval(TIP.timer2);                       // 민 뒤에는 5초를 다시 센다
+      TIP.timer2 = setInterval(function () { if (!$('tipSlot')) { tipStop(); return; } tipPaint(false, 1); }, 5000);
+    }
+    el.addEventListener('touchstart', function (e) { var t = e.touches[0]; if (t) start(t.clientX, t.clientY); }, { passive: true });
+    el.addEventListener('touchmove', function (e) { var t = e.touches[0]; if (t) move(t.clientX, t.clientY, e); }, { passive: false });
+    el.addEventListener('touchend', function (e) { var t = e.changedTouches[0]; if (t) end(t.clientX, t.clientY); });
+    el.addEventListener('touchcancel', function () { x0 = null; });
+    el.addEventListener('pointerdown', function (e) { if (e.pointerType === 'mouse') start(e.clientX, e.clientY); });
+    el.addEventListener('pointermove', function (e) { if (e.pointerType === 'mouse') move(e.clientX, e.clientY, e); });
+    el.addEventListener('pointerup', function (e) { if (e.pointerType === 'mouse') end(e.clientX, e.clientY); });
+  }
+
+  var BKP = null;
+  function bkReset(totPhoto, totSheet, totProj) {
+    BKP = { photo: 0, sheet: 0, totPhoto: totPhoto || 0, totSheet: totSheet || 0,
+            pi: 0, totProj: totProj || 0, proj: '', what: '', t0: Date.now(), tail: 0 };
+  }
+  function bkFrac() {
+    if (!BKP) return 0;
+    if (BKP.mode === 'frac') return Math.max(0, Math.min(1, BKP.frac || 0));
+    var tot = BKP.totPhoto + BKP.totSheet + 1;
+    if (tot < 1) return 0;
+    return Math.max(0, Math.min(1, (BKP.photo + BKP.sheet + BKP.tail) / tot));
+  }
+  function bkCount(isPhoto, n) {
+    if (!BKP) return;
+    if (isPhoto) BKP.photo += (n || 1); else BKP.sheet += (n || 1);
+  }
+  function bkPaint() {
+    if (!BKP || !$('bkPct')) return;
+    var fr = bkFrac(), pct = Math.round(fr * 100);
+    $('bkPct').firstChild.nodeValue = String(pct);
+    $('bkBar').style.width = pct + '%';
+    if ($('bkPhoto')) {
+      $('bkPhoto').textContent = BKP.photo;
+      $('bkSheet').textContent = BKP.sheet;
+      $('bkProjN').textContent = BKP.pi;
+    }
+    var c = $('bkCur'); if (c) c.textContent = BKP.proj || '…';
+    var w = $('bkWhat'); if (w) w.textContent = BKP.what || '';
+    var el = (Date.now() - BKP.t0) / 1000;
+    $('bkEl').textContent = '지난 시간 ' + mmss(el);
+    // 남은 시간은 어느 정도 진행된 뒤에만 — 초반 어림은 많이 틀린다
+    $('bkLeft').textContent = (fr > 0.08 && el > 2.5) ? ('남은 시간 약 ' + mmss(el / fr - el)) : '';
+  }
+  function mmss(sec) {
+    sec = Math.max(0, Math.round(sec));
+    return ('0' + Math.floor(sec / 60)).slice(-2) + ':' + ('0' + (sec % 60)).slice(-2);
+  }
+  function backupProgress(msg, opt) {
+    opt = opt || {};
+    bkReset(0, 0, 0);
+    BKP.mode = opt.frac ? 'frac' : 'count';
+    BKP.frac = 0;
+    BKP.noCells = !!opt.noCells;
+    BKP.noStop = !!opt.noStop;
+    // S.bkAbort 는 여기서 건드리지 않는다 — 중단을 누른 뒤 화면을 다시 그릴 때 표시가 지워진다
+    var o = openOverlay(
+      '<div class="bkfull">' +
+        '<div class="bkhead"><span class="bkico">' + ico(opt.icon || 'device-floppy', 'var(--green)', 17) + '</span> ' + esc(opt.title || '기기 백업') + '</div>' +
+        '<div class="bkmid">' +
+          '<div class="bkpct" id="bkPct">0<small>%</small></div>' +
+          '<div class="bkbar"><i id="bkBar"></i></div>' +
+          (opt.noCells ? '' :
+          '<div class="bkcnt">' +
+            '<div class="bkcell"><b><span id="bkPhoto">0</span> <em id="bkPhotoT">/ 0</em></b><span>사진</span></div>' +
+            '<div class="bkcell"><b><span id="bkSheet">0</span> <em id="bkSheetT">/ 0</em></b><span>야장·라벨</span></div>' +
+            '<div class="bkcell"><b><span id="bkProjN">0</span> <em id="bkProjT">/ 0</em></b><span>과제</span></div>' +
+          '</div>') +
+          '<div class="bkcur"><div class="k">' + esc(opt.curLabel || '지금 저장 중') + '</div><div class="v" id="bkCur">' + esc(msg || '…') + '</div><div class="s" id="bkWhat"></div></div>' +
+          '<div class="bktime"><span id="bkEl">지난 시간 00:00</span><span id="bkLeft"></span></div>' +
+          '<div id="tipSlot" class="tipslot"></div>' +
+        '</div>' +
+        '<div class="bkfoot" id="bkFoot">' + (opt.foot || ('앱을 닫지 마세요 · 다운로드 폴더의 <b>' + BK_ROOT + '</b> 에 저장됩니다')) + '</div>' +
+        (opt.noStop ? '' : '<button class="bkstop" id="bkStop">중단</button>') +
+      '</div>'
+    );
+    tipStart();
+    o.classList.add('bkfull-ovl');
+    if ($('bkStop')) $('bkStop').onclick = async function () {
+      if (!(await askConfirm('백업을 중단할까요?\n지금까지 저장된 파일은 그대로 남습니다.', { title: '백업 중단', ok: '중단', danger: true }))) { backupReopen(); return; }
+      S.bkAbort = true;
+      backupReopen();
+      bkSetWhat('중단하는 중…');
+    };
+    bkTick();
+    return o;
+  }
+  // 확인 팝업이 진행 화면을 덮어썼다 — 다시 그린다
+  function backupReopen() {
+    if (!BKP) return;
+    var keep = { photo: BKP.photo, sheet: BKP.sheet, totPhoto: BKP.totPhoto, totSheet: BKP.totSheet,
+                 pi: BKP.pi, totProj: BKP.totProj, proj: BKP.proj, what: BKP.what, t0: BKP.t0, tail: BKP.tail };
+    backupProgress(keep.proj);
+    BKP = keep;
+    bkTotals(keep.totPhoto, keep.totSheet, keep.totProj);
+    bkPaint();
+  }
+  function bkTotals(p, sh, pr) {
+    if (!BKP) return;
+    BKP.totPhoto = p; BKP.totSheet = sh; BKP.totProj = pr;
+    if ($('bkPhotoT')) { $('bkPhotoT').textContent = '/ ' + p; $('bkSheetT').textContent = '/ ' + sh; $('bkProjT').textContent = '/ ' + pr; }
+    bkPaint();
+  }
+  function bkSetWhat(w, proj, pi) {
+    if (!BKP) return;
+    if (w != null) BKP.what = w;
+    if (proj != null) BKP.proj = proj;
+    if (pi != null) BKP.pi = pi;
+    bkPaint();
+  }
+  function bkTick() {
+    clearInterval(S._bkTick);
+    S._bkTick = setInterval(function () { if ($('bkPct')) bkPaint(); else clearInterval(S._bkTick); }, 500);
+  }
+  function bkAbortCheck() { if (S.bkAbort) { var e = new Error('중단'); e.name = 'CMAbort'; throw e; } }
+  // 끝났을 때 — 잠깐 보여 주고 닫는다
+  function bkDone(title, sub) {
+    clearInterval(S._bkTick); tipStop();
+    var box = document.querySelector('.bkfull');
+    if (!box) return Promise.resolve();
+    box.innerHTML = '<div class="bkdone">' +
+      '<div class="ic">' + ico('checks', 'var(--on-green)', 32) + '</div>' +
+      '<div class="t">' + esc(title) + '</div>' +
+      '<div class="s">' + sub + '</div></div>';
+    return new Promise(function (r) { setTimeout(function () { closeOverlay(); r(); }, 1700); });
+  }
+  function backupProgressOld(msg) {
     var o = openOverlay(
       '<div class="ovl-title">' + ico('device-floppy', 'var(--green-d)', 18) + ' 기기 백업</div>' +
       '<div class="ovl-msg" id="bkMsg" style="white-space:pre-line;min-height:38px">' + esc(msg) + '</div>' +
@@ -1571,7 +1815,18 @@
     );
     o.classList.add('lock');   // 진행 중에는 바깥을 눌러도 닫히지 않도록
   }
+  /* 옛 방식(불러오기 등 다른 화면)과 새 전체 화면을 함께 받는다.
+     새 화면에서는 frac 을 쓰지 않는다 — 퍼센트는 BKP 가 센 '쓴 파일 수' 로 나온다. */
   function bkStep(msg, frac) {
+    if ($('bkPct')) {
+      var txt = String(msg || '').split('\n');
+      if (BKP && BKP.mode === 'frac') {
+        // 불러오기처럼 과제 이름이 없는 화면 — 하던 일을 큰 줄에 쓴다
+        if (frac != null) BKP.frac = frac;
+        bkSetWhat(txt[1] || '', txt[0] || '…');
+      } else bkSetWhat(txt.join(' · '));
+      return;
+    }
     var m = $('bkMsg'); if (m) m.textContent = msg;
     var b = $('bkBar'); if (b) b.style.width = Math.round(Math.max(0.04, Math.min(1, frac || 0)) * 100) + '%';
   }
@@ -1614,7 +1869,9 @@
       }
     }
     if (quiet && !dir && !window.CM_NATIVE) return;       // 조용히 할 수 없으면 아무것도 하지 않는다
+    S.bkAbort = false;
     if (!quiet) { backupProgress('자료를 모으는 중…'); await bkYield(); }
+    else BKP = null;                                     // 조용한 백업은 진행 화면이 없다
     var b = null;
     try {
       if (dir) {
@@ -1625,9 +1882,12 @@
         } catch (we) { failed = we; }
         if (!failed) {
           if (!b || !b.projects) { closeOverlay(); toast('백업할 자료가 없습니다'); return; }
+          var sk0 = writer.skipped();
+          if (!quiet) await bkDone('백업 완료', '과제 ' + b.projects + '개 · 파일 ' + writer.written() + '개' +
+            (sk0 ? '<br>이미 있는 사진 ' + sk0 + '장은 건너뛰었습니다' : '') + '<br>' + mmss((Date.now() - (BKP ? BKP.t0 : Date.now())) / 1000) + ' 걸렸습니다');
           closeOverlay();
           var sk = writer.skipped();
-          toast((flat ? '선택한 폴더에 파일 ' : '백업 완료 · 과제 ' + b.projects + '개 · 파일 ') + writer.written() + (flat ? '개 저장됨' : '개') + (sk ? ' · 같은 사진 ' + sk + '장 건너뜀' : ''));
+          if (quiet) toast((flat ? '선택한 폴더에 파일 ' : '백업 완료 · 과제 ' + b.projects + '개 · 파일 ') + writer.written() + (flat ? '개 저장됨' : '개') + (sk ? ' · 같은 사진 ' + sk + '장 건너뜀' : ''));
           S.lastBackup = Date.now();
           S.bkPending = 0; S.bkSet = {}; kvSet('lastBackup', S.lastBackup).then(function () { if (S.view === 'home') renderHome(); });
           return;
@@ -1651,17 +1911,23 @@
       b = await buildBackupFiles(bkStep);
       if (!b || b.files.length <= 1) { closeOverlay(); toast('백업할 자료가 없습니다'); return; }
       if (b.bytes > 300 * 1048576) { toast('자료가 큽니다 (' + bkSize(b.bytes) + ') · 폴더에 저장하면 더 안전합니다'); await bkYield(); }
-      bkStep('압축하는 중…\n파일 ' + b.files.length + '개 · ' + bkSize(b.bytes), 0.92);
+      if (BKP) { BKP.tail = 1; bkSetWhat('압축하는 중 · 파일 ' + b.files.length + '개 · ' + bkSize(b.bytes)); }
+      bkStep('압축하는 중 · 파일 ' + b.files.length + '개 · ' + bkSize(b.bytes), 0.92);
       await bkYield();
       downloadBlob(makeZipBlob(b.files), BK_ROOT + '_백업_' + b.stamp + '.zip');
-      bkStep('저장했습니다', 1);
-      await bkYield();
+      if (!quiet) await bkDone('백업 완료', '과제 ' + b.projects + '개 · 파일 ' + b.files.length + '개 · ' + bkSize(b.bytes) +
+        '<br>' + mmss((Date.now() - (BKP ? BKP.t0 : Date.now())) / 1000) + ' 걸렸습니다');
       closeOverlay();
-      if (!quiet) toast('다운로드 폴더에 저장됨 · 과제 ' + b.projects + '개 · 파일 ' + b.files.length + '개');
       S.lastBackup = Date.now();
       S.bkPending = 0; S.bkSet = {}; kvSet('lastBackup', S.lastBackup).then(function () { if (S.view === 'home') renderHome(); });
     } catch (e) {
       closeOverlay();
+      if (e && e.name === 'CMAbort') {
+        S.bkAbort = false;
+        if (!quiet) toast('백업을 중단했습니다 · 지금까지 저장된 파일은 그대로 있습니다');
+        if (S.view === 'home') renderHome();
+        return;
+      }
       var m = (e && e.name === 'QuotaExceededError') ? '기기 저장 공간이 부족합니다'
             : (e && e.name === 'NotAllowedError') ? '저장 권한이 없습니다 · 다시 시도해 주세요'
             : '자료가 너무 많을 수 있습니다';
@@ -3165,7 +3431,8 @@
     $('cNewDate').onclick = function () { newDatePopup(); };
   }
   function loadValsThen(cb) { loadVals().then(cb); }
-  function closeOverlay() { var o = document.getElementById('ovl'); if (o && o.parentNode) o.parentNode.removeChild(o); }
+  function closeOverlay() {
+    clearInterval(S._bkTick); tipStop(); var o = document.getElementById('ovl'); if (o && o.parentNode) o.parentNode.removeChild(o); }
   function openOverlay(html) {
     closeOverlay();
     var o = document.createElement('div'); o.className = 'ovl'; o.id = 'ovl';
@@ -5191,27 +5458,44 @@
   // 여러 과제를 모아 ZIP 하나로 저장
   async function exportBundle(list, opts, zipName, label) {
     if (!list || !list.length) { toast('내보낼 과제가 없습니다'); return; }
-    backupProgress('자료를 읽는 중…');
+    backupProgress('자료를 읽는 중…', { title: '내보내기', icon: 'file-export', curLabel: '지금 담는 중',
+      foot: '앱을 닫지 마세요 · 다운로드 폴더에 ZIP 으로 저장됩니다' });
     await bkYield();
     try {
       // 조사기록·사진 목록은 한 번만 읽어 과제마다 돌려 쓴다 (buildBackupFiles 와 같은 이유)
       var allObs = await obsAll();
       refreshProjDates(allObs);
       var phIdx = await photoIndexByGen();
+      // 백업과 같이 **전체 개수를 먼저 세어** 막대가 고르게 움직이게 한다
+      var hasObs0 = {};
+      allObs.forEach(function (r0) { hasObs0[r0.genId] = 1; });
+      var tP = 0, tS = 0;
+      list.forEach(function (p0) {
+        var any = false;
+        p0.items.forEach(function (it) {
+          if (opts.photos !== false) tP += (phIdx[it.g.id] || []).length;
+          if (hasObs0[it.g.id]) any = true;
+        });
+        if (opts.labels !== false) tS += 1;
+        if (opts.csv !== false && any) tS += 1 + (opts.xlsx !== false ? 1 : 0);
+      });
+      bkTotals(tP, tS, list.length);
       var stamp = ymd(), files = [], nPhoto = 0;
       for (var i = 0; i < list.length; i++) {
-        bkStep('자료 모으는 중 · 과제 ' + (i + 1) + '/' + list.length + '\n' + list[i].name, (i / list.length) * 0.85);
+        bkSetWhat('자료 모으는 중', list[i].name, i + 1);
         await bkYield();
         var r = await projExportFiles(list[i], stamp, opts, allObs, phIdx);
+        r.files.forEach(function (f0) { bkCount(!!f0.photo); });
+        bkPaint();
         files = files.concat(r.files); nPhoto += r.photos;
       }
       if (!files.length) { closeOverlay(); toast('내보낼 자료가 없습니다'); return; }
       var bytes = 0; files.forEach(function (f) { bytes += f.data.length; });
-      bkStep('압축하는 중…\n파일 ' + files.length + '개 · ' + bkSize(bytes), 0.92);
+      if (BKP) { BKP.tail = 1; bkSetWhat('압축하는 중 · 파일 ' + files.length + '개 · ' + bkSize(bytes)); }
       await bkYield();
       downloadBlob(makeZipBlob(files), zipName.replace('{d}', stamp) + '.zip');
+      await bkDone(label + ' 저장됨', '파일 ' + files.length + '개 · ' + bkSize(bytes) + (nPhoto ? '<br>사진 ' + nPhoto + '장' : ''));
       closeOverlay();
-      toast(label + ' 저장됨 · 파일 ' + files.length + '개' + (nPhoto ? ' (사진 ' + nPhoto + '장)' : ''));
     } catch (e) {
       closeOverlay();
       toast('내보내기 실패 · ' + ((e && e.name === 'QuotaExceededError') ? '저장 공간이 부족합니다' : '자료가 너무 많을 수 있습니다'));
@@ -6628,6 +6912,10 @@
   }
 
   function importProgress(msg) {
+    backupProgress(msg, { title: '과제 불러오기', icon: 'database-import', curLabel: '지금 읽는 중',
+      foot: '앱을 닫지 마세요 · 다 읽으면 과제 목록에 나타납니다', frac: true, noCells: true, noStop: true });
+  }
+  function importProgressOld(msg) {
     var o = openOverlay(
       '<div class="ovl-title">' + ico('database-import', 'var(--green-d)', 18) + ' 과제 불러오기</div>' +
       '<div class="ovl-msg" id="bkMsg" style="white-space:pre-line;min-height:38px">' + esc(msg) + '</div>' +
@@ -6803,7 +7091,11 @@
     });
   }
   function onBack() {
-    // 0) 사용 가이드가 떠 있으면 가이드부터 닫기
+    /* 0) '닫기' 를 이미 골랐으면 팝업이 떠 있어도 그대로 닫는다.
+          예전에는 이 검사가 맨 아래(5번)에 있어서, 안내 팝업이 떠 있으면
+          1번에서 팝업만 닫히고 앱은 닫히지 않았다. */
+    if (S._exitOk) return 'exit';
+    // 0-1) 사용 가이드가 떠 있으면 가이드부터 닫기
     if (document.getElementById('guideOvl')) { closeGuide(true); return 'ok'; }
     // 1) 팝업이 열려 있으면 팝업만 닫기
     if (document.getElementById('ovl')) { closeOverlay(); return 'ok'; }
@@ -6822,9 +7114,36 @@
     // 4) 그 밖의 화면이면 홈으로
     if (S.view !== 'home') { go('home'); return 'ok'; }
     // 5) 홈에서 뒤로가기 → 닫기 전에 기기 백업을 권한다
-    if (S._exitOk) return 'exit';                 // 팝업에서 '그냥 닫기' 를 고른 경우
     exitBackupPopup();
     return 'ok';
+  }
+  /* 안드로이드 앱(WebView) 안에서 앱 자체를 닫는 길.
+     지금 브리지(window.CMNative)에는 speech·saveBegin·toast·info 뿐이고 **종료 기능이 없다.**
+     그래서 웹 쪽에서는 앱을 닫을 수 없고, 하드웨어/제스처 뒤로가기만 네이티브를 거쳐 앱을 닫는다.
+     앱에 종료 기능이 생기면(exit/finish 등) 여기서 바로 쓰도록 미리 찾아 둔다. */
+  function nativeExit() {
+    var N = window.CMNative;
+    if (!N) return false;
+    var names = ['exit', 'exitApp', 'finish', 'finishActivity', 'closeApp', 'quit', 'close'];
+    for (var i = 0; i < names.length; i++) {
+      if (typeof N[names[i]] === 'function') {
+        try { N[names[i]](); return true; } catch (e) {}
+      }
+    }
+    return false;
+  }
+  /* 앱이 스스로 닫지 못할 때 — 토스트로 한 번 스쳐 지나가게 두지 않고
+     '이제 뒤로가기를 누르면 닫힙니다' 를 화면에 띄워 둔다. */
+  function exitHintPopup() {
+    openOverlay(
+      '<div class="ovl-title">' + ico('arrow-back-up', 'var(--green-d)', 18) + ' 뒤로가기를 한 번 누르세요</div>' +
+      '<div class="ovl-msg" style="line-height:1.8">저장은 모두 끝났습니다.<br>' +
+        '이제 <b>뒤로가기</b>(화면 아래 <b>‹</b> 또는 가장자리에서 쓸어넘기기)를 <b>한 번</b> 누르면 앱이 닫힙니다.</div>' +
+      '<div style="margin-top:12px;padding:11px 13px;background:var(--surface-1);border-radius:10px;font-size:11.5px;color:var(--text-muted);line-height:1.65">' +
+        ico('alert-triangle', 'var(--text-muted)', 12) + ' 앱이 스스로 닫는 기능은 안드로이드가 막고 있어, 뒤로가기로만 닫을 수 있습니다. 기기에 저장된 자료는 앱을 닫아도 지워지지 않습니다.</div>' +
+      '<div class="ovl-btns"><button class="btn primary" id="xhStay">계속 쓰기</button></div>'
+    );
+    $('xhStay').onclick = function () { S._exitOk = false; closeOverlay(); };
   }
   // 앱을 닫기 전에 뜨는 안내 — 마지막 백업 이후 저장한 자료가 있으면 백업을 권한다
   function exitBackupPopup() {
@@ -6847,10 +7166,30 @@
     $('xbStay').onclick = closeOverlay;
     $('xbBackup').onclick = function () { closeOverlay(); startBackup(); };
     $('xbClose').onclick = function () {
-      S._exitOk = true; closeOverlay();
-      if (window.CM_NATIVE) toast('뒤로가기를 한 번 더 누르면 닫힙니다');   // 앱은 하드웨어 뒤로가기로 닫힌다
-      else { try { history.back(); } catch (e) {} }                        // popstate → onBack() → 'exit'
-      setTimeout(function () { S._exitOk = false; }, 6000);                // 닫지 않았으면 원래대로
+      S._exitOk = true;
+      if (window.CM_NATIVE) {
+        if (nativeExit()) return;              // 앱이 닫는 길을 내주면 바로 닫는다
+        exitHintPopup();                       // 아니면 어떻게 닫는지 화면에 띄워 둔다 (토스트는 1.6초면 사라진다)
+        return;                                // 여기서는 시간 제한을 두지 않는다 — 안내가 떠 있는 동안은 유효
+      }
+      /* 브라우저·홈화면 PWA — 웹페이지는 자기가 열지 않은 탭을 닫을 수 없다(브라우저 보안).
+         window.close() 가 먹는 경우(스크립트로 연 창)만 바로 닫히고, 아니면 솔직히 알려 준다.
+         history.back() 은 armBack() 으로 쌓아 둔 자리만 되감아 아무 일도 일어나지 않으므로 쓰지 않는다. */
+      closeOverlay();
+      try { window.close(); } catch (e) {}
+      setTimeout(function () {
+        if (document.getElementById('view-home') === null) return;   // 이미 닫혔다
+        S._exitOk = false; S._exiting = false;
+        openOverlay(
+          '<div class="ovl-title">' + ico('alert-triangle', 'var(--amber)', 18) + ' 탭은 앱이 닫을 수 없습니다</div>' +
+          '<div class="ovl-msg" style="line-height:1.8">브라우저에서 연 화면은 <b>브라우저만 닫을 수 있습니다.</b><br>' +
+            '탭을 직접 닫아 주세요. 기기에 저장된 자료는 그대로 남습니다.</div>' +
+          '<div style="margin-top:12px;padding:11px 13px;background:var(--green-t);border-radius:10px;font-size:11.5px;color:var(--green-ink);line-height:1.7">' +
+            ico('info-circle', 'var(--green-ink)', 12) + ' <b>홈 화면에 추가</b>해서 쓰시면 보통 앱처럼 뒤로가기로 닫힙니다.</div>' +
+          '<div class="ovl-btns"><button class="btn primary" id="xwOk">알겠습니다</button></div>'
+        );
+        $('xwOk').onclick = closeOverlay;
+      }, 700);
     };
   }
   // 안드로이드 앱(네이티브)의 하드웨어 뒤로가기 → 위 onBack()을 그대로 사용.
