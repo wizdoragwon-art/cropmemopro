@@ -5,7 +5,7 @@
 
   // ===== 버전 =====
   // 앱을 업데이트할 때 이 날짜만 바꾸면 홈 화면의 버전정보가 갱신됩니다. (형식: 연.월.일 — 26.8.8 = 2026년 8월 8일)
-  var APP_VERSION = '26.11.28 19:55';
+  var APP_VERSION = '26.11.28 22:59';
 
   /* ===== 화면 색 — 자동(휴대폰 설정) · 밝게 · 어둡게 ===== */
   var THEME_KEY = 'cmTheme';
@@ -304,6 +304,16 @@
     return safeName(saveNameOf(g.projName)) + '_' + safeName(lab) + '_' + (p.indiv || 1) + '_' + safeName(tn) + '_' + fullDateOf(p.date, p.createdAt) + '.jpg';
   }
   function dataURLtoBytes(u) { var i = u.indexOf(','), b = atob(u.slice(i + 1)), a = new Uint8Array(b.length); for (var j = 0; j < b.length; j++) a[j] = b.charCodeAt(j); return a; }
+  // 데이터URL 을 **풀지 않고** '풀면 몇 바이트인지' 만 센다.
+  // 백업을 시작하기 전에 '할 일이 모두 얼마인지' 어림할 때 쓴다 (사진 본문을 읽지 않아도 된다).
+  function dataURLBytes(u) {
+    if (!u) return 0;
+    var i = u.indexOf(','); if (i < 0) return 0;
+    var n = u.length - i - 1, pad = 0;
+    if (u.charCodeAt(u.length - 1) === 61) pad++;
+    if (u.charCodeAt(u.length - 2) === 61) pad++;
+    return Math.max(0, ((n / 4) | 0) * 3 - pad);
+  }
   function downloadBlob(blob, filename) {
     // 안드로이드 앱(WebView)에서는 blob: 다운로드가 동작하지 않으므로 네이티브 저장으로 넘긴다
     if (window.CMSaveBlob && window.CMSaveBlob(blob, filename)) return;
@@ -1067,6 +1077,49 @@
    *   폴더 선택을 지원하는 브라우저(데스크톱 크롬·엣지)에서는 실제 폴더로 바로 쓴다.
    * ========================================================== */
   var BK_ROOT = 'CropMemo';
+  /* ===== 백업 '일 양' 가중치 (26.11.29) =====
+     퍼센트를 **파일 개수**로 세면 3MB 사진 한 장과 2KB 야장 한 개가 똑같이 한 개다.
+     그래서 야장을 만드는 짧은 동안 막대가 훌쩍 뛰고, 사진을 쓰는 긴 동안 멈춘 듯 보였다.
+     이제 '쓸 바이트 + 고정 몫' 으로 센다. 아래 세 값은 바이트와 같은 단위로 맞춘 어림이다. */
+  var W_PROJ = 3 * 1048576;   // 과제 하나의 야장·엑셀을 만드는 몫
+  var W_FILE = 256 * 1024;    // 파일 하나를 만들고 닫는 몫
+  var W_SKIP = 16 * 1024;     // 이미 있는 것으로 **미리 확인된** 사진 — 읽지도 쓰지도 않는다
+  /* 파일 하나의 일은 '담기(읽고 푸는 것)' 와 '폴더에 쓰기' 로 나뉜다.
+     담는 동안에도 막대가 움직여야 한다 — 사진이 많은 과제는 담는 시간이 길다. */
+  /* 사진 한 장의 일은 세 토막이다 — 읽기 → 풀기 → 쓰기.
+     토막마다 막대가 조금씩 움직여야 '멈춘 것처럼' 보이지 않는다. */
+  var W_LOAD = 0.30;          // 데이터베이스에서 읽는 몫
+  var W_DEC  = 0.30;          // 데이터URL 을 푸는 몫
+  //                             나머지 0.40 은 폴더에 쓰는 몫 (ZIP 이면 푸는 데 합친다)
+  var W_READ = 0.25;          // 맨 앞에서 사진 목록을 읽는 몫 (사진 용량에 비례한다)
+  /* 저장 폴더에 이미 무엇이 있는지 **시작할 때 한 번만** 읽는다.
+     이걸 알면 (1) 퍼센트의 분모가 '정말로 할 일' 이 되고
+             (2) 건너뛸 사진은 아예 읽지도 풀지도 않아 다시 백업이 훨씬 빨라진다. */
+  async function scanDirFiles(dir, flat) {
+    var map = {}, cnt = 0, CAP = 50000;
+    async function entries(h) {
+      var out = [];
+      try { for await (var e of h.values()) { out.push(e); if (out.length > 8000) break; } } catch (x) {}
+      return out;
+    }
+    async function walk(h, path, depth) {
+      if (depth > 5 || cnt >= CAP) return;
+      var es = await entries(h);
+      for (var i = 0; i < es.length; i++) {
+        if (cnt >= CAP) return;
+        var e = es[i];
+        if (e.kind === 'file') {
+          if (flat && e.name.indexOf(BK_ROOT + '_') !== 0) continue;
+          try { var f = await e.getFile(); map[path + e.name] = f.size; cnt++; } catch (x) {}
+        } else if (!flat) await walk(e, path + e.name + '/', depth + 1);
+      }
+    }
+    try {
+      if (flat) await walk(dir, '', 0);
+      else { var r = await dir.getDirectoryHandle(BK_ROOT); await walk(r, BK_ROOT + '/', 0); }
+    } catch (e) {}
+    return map;
+  }
   function backupPathOf(p) { return BK_ROOT + '/' + projDirPath(p) + '/'; }
   function csvLine(row) { return row.map(function (c) { c = (c == null ? '' : String(c)); return /[",\n]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c; }).join(','); }
   function buildLabelCSV(p) {
@@ -1426,7 +1479,7 @@
     return { name: xlsxFileName(p), data: data, rows: r - 6, cols: cols.length, capped: capped };
   }
 
-  async function buildBackupFiles(onStep, sink) {
+  async function buildBackupFiles(onStep, sink, pre, flat) {
     cleanFolders();
     // 조사기록과 사진 목록은 **딱 한 번만** 읽어 과제마다 돌려 쓴다.
     // 예전에는 과제마다 buildCSV·buildXLSX·collectProjImages 가 각각 전체를 다시 읽어
@@ -1434,54 +1487,108 @@
     if (onStep) onStep('자료를 읽는 중…', 0.02);
     var allObs = await obsAll();
     refreshProjDates(allObs);              // 파일 이름에 넣을 '마지막 조사일' 을 최신으로
-    var phIdx = await photoIndexByGen();
     var ps = projects();
     if (!ps.length) return null;
+    /* 사진 목록 읽기는 사진이 많으면 몇 초가 걸린다. 그동안 막대가 0% 에 멈춰 있지 않도록
+       **읽으면서 어림한 전체 일 양**으로 막대를 움직인다. 다 읽고 나면 정확한 값으로 바꾼다. */
+    var hasObs0 = {};
+    allObs.forEach(function (r) { hasObs0[r.genId] = 1; });
+    var sheetOf = {}, baseCost = 0, baseSheet = 0;
+    ps.forEach(function (p) {
+      var any = false;
+      p.items.forEach(function (it) { if (hasObs0[it.g.id]) any = true; });
+      var ns = 1 + (any ? 2 : 0);
+      sheetOf[p.id] = ns; baseSheet += ns; baseCost += W_PROJ + ns * W_FILE;
+    });
+    var nPh = await photoCount();
+    /* 저장 폴더를 미리 훑어 두었으면, 그 안에 든 용량으로 '얼마나 건너뛰게 될지' 를 미리 가늠한다.
+       그래야 다시 백업할 때 사진 목록을 읽는 동안에도 막대가 제대로 올라간다. */
+    var preBytes = 0;
+    if (pre) Object.keys(pre).forEach(function (k) { preBytes += pre[k]; });
+    if (BKP) { bkTotals(nPh, baseSheet, ps.length, baseCost + nPh * W_FILE, 0); bkSetWhat('', '조사값·사진 목록 읽는 중'); }
+    var phIdx = await photoIndexByGen(function (seen, sum) {
+      if (!BKP || !nPh) return;
+      var est = sum / seen * nPh;                                   // 아직 다 못 읽었으니 어림한다
+      var skipR = est > 0 ? Math.min(1, preBytes / est) : 0;
+      BKP.totCost = baseCost + W_READ * est + (1 - skipR) * (est + nPh * W_FILE) + skipR * nPh * W_SKIP;
+      BKP.cost = W_READ * sum;
+      bkSetWhat(seen + ' / ' + nPh + '장');
+    });
     /* 막대가 고르게 움직이도록 **만들기 전에 전체 개수를 센다.**
        사진 수는 phIdx 로 바로 알 수 있고, 야장은 과제마다 라벨목록 1개 +
        조사값이 있으면 CSV·엑셀 2개가 더 생긴다. */
-    var hasObs = {};
-    allObs.forEach(function (r) { hasObs[r.genId] = 1; });
-    var totPhoto = 0, totSheet = 0;
+    var totPhoto = 0, totSheet = 0, totCost = 0, readCost = 0, skipOf = {};
     ps.forEach(function (p) {
-      var any = false;
-      p.items.forEach(function (it) {
-        totPhoto += (phIdx[it.g.id] || []).length;
-        if (hasObs[it.g.id]) any = true;
+      var pdir = backupPathOf(p), nSheet = sheetOf[p.id];
+      totSheet += nSheet;
+      totCost += W_PROJ + nSheet * W_FILE;
+      /* 사진은 **본문을 읽기 전에** 이름·크기만으로 목록을 세우고,
+         미리 훑어 둔 폴더 목록에 같은 이름·같은 크기가 있으면 '건너뜀' 으로 정해 둔다. */
+      var plan = planProjImages(p, allObs, phIdx), sk = {};
+      plan.forEach(function (e) {
+        totPhoto++;
+        readCost += W_READ * e.bytes;                // 목록을 읽느라 이미 한 일
+        var path = pdir + '사진/' + e.name;
+        var key = flat ? flatBackupName(path) : path;
+        if (pre && e.bytes > 0 && pre[key] === e.bytes) { sk[e.name] = 1; totCost += W_SKIP; }
+        else totCost += W_FILE + e.bytes;
       });
-      totSheet += 1 + (any ? 2 : 0);
+      skipOf[p.id] = sk;
     });
-    if (BKP) bkTotals(totPhoto, totSheet, ps.length);
+    var tailCost = sink ? 0 : Math.round((totCost + readCost) * 0.10);   // ZIP 으로 묶는 몫
+    if (BKP) { BKP.cost = readCost; bkTotals(totPhoto, totSheet, ps.length, totCost + readCost + tailCost, tailCost); }
     var stamp = ymd(), files = [], summary = [], nCsv = 0, nImg = 0, bytes = 0, nFiles = 0;
     for (var i = 0; i < ps.length; i++) {
       bkAbortCheck();
-      var p = ps[i], dir = backupPathOf(p);
+      var p = ps[i], dir = backupPathOf(p), skipSet = skipOf[p.id] || {};
       bkSetWhat('야장·라벨목록 만드는 중', p.name, i + 1);
       if (onStep && !BKP) onStep('자료 모으는 중 · 과제 ' + (i + 1) + '/' + ps.length + '\n' + p.name, (i / ps.length) * 0.85);
       await bkYield();
       var now = Date.now();
+      bkWork(W_PROJ);                                // 야장·엑셀 만드는 몫
+      // 파일 하나를 담을 때마다 '담는 몫' 을 더하고, 쓰는 몫은 파일에 적어 두었다가 폴더에 쓸 때 더한다
+      // 야장·라벨은 한 번에 만들어지므로 '읽기+풀기' 몫을 한꺼번에 더한다
+      var pick = function (f, cost) { bkCount(false); f.wCost = sink ? cost * (1 - W_LOAD - W_DEC) : 0; bkWork(sink ? cost * (W_LOAD + W_DEC) : cost); return f; };
       var built = await buildCSV(p, allObs);
-      if (built) { files.push({ name: dir + csvFileName(p, stamp), data: txtBytes(built.csv), mtime: now }); nCsv++; if (!sink) bkCount(false); }
+      if (built) { files.push(pick({ name: dir + csvFileName(p, stamp), data: txtBytes(built.csv), mtime: now }, W_FILE + built.csv.length)); nCsv++; }
       var xl = await buildXLSX(p, allObs);
-      if (xl) { files.push({ name: dir + xlsxFileName(p, stamp), data: xl.data, mtime: now }); nCsv++; if (!sink) bkCount(false); }
+      if (xl) { files.push(pick({ name: dir + xlsxFileName(p, stamp), data: xl.data, mtime: now }, W_FILE + xl.data.length)); nCsv++; }
       var lab = buildLabelCSV(p);
-      if (lab) { files.push({ name: dir + labelCsvName(p, stamp), data: txtBytes(lab), mtime: now }); nCsv++; if (!sink) bkCount(false); }
+      if (lab) { files.push(pick({ name: dir + labelCsvName(p, stamp), data: txtBytes(lab), mtime: now }, W_FILE + lab.length)); nCsv++; }
       bkPaint();
-      var imgs = await collectProjImages(p, allObs, phIdx);
+      // 사진은 **읽을 때마다** 세어 준다 — 한 과제의 사진을 다 읽을 때까지 막대가 멈춰 있지 않도록
+      var nRead = 0;
+      var imgs = await collectProjImages(p, allObs, phIdx, skipSet, function (e0) {
+        if (e0.skip) { bkCount(true, 1, true); bkWork(W_SKIP); }
+        else bkWork(W_LOAD * (W_FILE + e0.bytes));
+        if ((++nRead % 10) === 0) { bkSetWhat('사진 읽는 중 · ' + nRead + '장'); }
+      }), nHeavy = 0;
       for (var j = 0; j < imgs.length; j++) {
-        try { files.push({ name: dir + '사진/' + imgs[j].name, data: dataURLtoBytes(imgs[j].url), mtime: imgs[j].ts, photo: true }); nImg++; if (!sink) bkCount(true); } catch (e) {}
+        if (imgs[j].skip) {                            // 이미 폴더에 있는 사진 — 읽지도 쓰지도 않는다 (셈은 읽을 때 끝났다)
+          files.push({ name: dir + '사진/' + imgs[j].name, data: null, mtime: imgs[j].ts, photo: true, skip: true, wCost: 0 });
+          nImg++;
+          continue;
+        }
+        try {
+          var bb = dataURLtoBytes(imgs[j].url), cost = W_FILE + bb.length;
+          var f2 = { name: dir + '사진/' + imgs[j].name, data: bb, mtime: imgs[j].ts, photo: true };
+          f2.wCost = sink ? cost * (1 - W_LOAD - W_DEC) : 0;
+          bkCount(true); bkWork(sink ? cost * W_DEC : cost * (1 - W_LOAD));
+          files.push(f2); nImg++;
+        } catch (e) {}
         imgs[j].url = null;   // 데이터URL 원본은 바로 놓아준다(메모리 절약)
         // 사진이 많은 과제에서 화면이 멈춘 것처럼 보이지 않게 가끔 숨을 돌린다
-        if ((j % 10) === 9) { bkSetWhat('사진 담는 중 · ' + (j + 1) + ' / ' + imgs.length + '장'); bkAbortCheck(); await bkYield(); }
+        nHeavy++;
+        if ((nHeavy % 10) === 0) { bkSetWhat('사진 담는 중 · ' + (j + 1) + ' / ' + imgs.length + '장'); bkAbortCheck(); await bkYield(); }
       }
       if (sink) {                                   // 폴더 저장 — 과제 하나를 다 쓰고 메모리를 비운다
-        files.forEach(function (f) { bytes += f.data.length; });
+        files.forEach(function (f) { bytes += (f.data ? f.data.length : 0); });
         await sink(files, i, ps.length);
         nFiles += files.length; files = [];
       }
       summary.push('· ' + dir + '\r\n    야장 ' + (built ? built.rows : 0) + '행 · 라벨 ' + p.lines + '개 · 사진 ' + imgs.length + '장');
     }
-    if (!sink) files.forEach(function (f) { bytes += f.data.length; });
+    if (!sink) files.forEach(function (f) { bytes += (f.data ? f.data.length : 0); });
     var total = sink ? nFiles + 1 : files.length + 1;
     var info = 'Crop Memo Pro 기기 백업\r\n백업 일시: ' + new Date().toLocaleString('ko-KR') +
       '\r\n과제 ' + ps.length + '개 · 파일 ' + total + '개 · ' + bkSize(bytes) +
@@ -1563,20 +1670,24 @@
       written: function () { return written; },
       write: async function (files, onStep) {
         for (var i = 0; i < files.length; i++) {
-          if ((i % 12) === 0) await bkYield();        // 화면이 숨 쉴 틈
           var f = files[i], d, nm;
+          // 건너뛰는 파일은 할 일이 없으니 폴더를 찾거나 숨 돌릴 것도 없다
+          if (f.skip) { skipped++; if ((skipped % 60) === 0) { bkAbortCheck(); await bkYield(); } continue; }
+          if ((written % 12) === 0) await bkYield();   // 화면이 숨 쉴 틈
           if (flat) { d = root; nm = flatBackupName(f.name); }
           else {
             var k = f.name.lastIndexOf('/');
             d = await dirFor(k < 0 ? '' : f.name.slice(0, k)); nm = k < 0 ? f.name : f.name.slice(k + 1);
           }
-          // 사진은 같은 파일이 이미 있으면 건너뛴다 (다시 백업할 때 시간·용량 절약)
-          if (f.photo && await sameFileExists(d, nm, f.data.length)) { skipped++; f.data = null; continue; }
+          // (미리 훑지 못한 경우를 위한 대비) 같은 이름·같은 크기면 다시 쓰지 않는다
+          // (분모는 이 파일을 '쓴다' 고 치고 잡았으므로, 건너뛰어도 그만큼 채워 준다)
+          if (f.photo && await sameFileExists(d, nm, f.data.length)) { skipped++; bkWork(f.wCost || 0); f.data = null; continue; }
           var fh = await d.getFileHandle(nm, { create: true });
           var w = await fh.createWritable();
           await w.write(f.data); await w.close();
-          written++; f.data = null;                    // 쓴 자료는 바로 놓아준다
-          bkCount(!!f.photo);
+          written++;
+          bkWork(f.wCost || 0);
+          f.data = null;                               // 쓴 자료는 바로 놓아준다
           if ((written % 3) === 0) { bkSetWhat((flat ? '폴더에 파일 저장 중 · ' : '폴더에 저장 중 · ') + written + '개'); bkAbortCheck(); }
           if (onStep && !BKP && (written % 3 === 0)) onStep((flat ? '폴더에 파일 저장 중 ' : '폴더에 저장 중 ') + written + '개', 0.9);
         }
@@ -1693,19 +1804,44 @@
 
   var BKP = null;
   function bkReset(totPhoto, totSheet, totProj) {
-    BKP = { photo: 0, sheet: 0, totPhoto: totPhoto || 0, totSheet: totSheet || 0,
-            pi: 0, totProj: totProj || 0, proj: '', what: '', t0: Date.now(), tail: 0 };
+    BKP = { photo: 0, sheet: 0, skip: 0, totPhoto: totPhoto || 0, totSheet: totSheet || 0,
+            pi: 0, totProj: totProj || 0, proj: '', what: '', t0: Date.now(), tail: 0,
+            cost: 0, totCost: 0, tailCost: 0, hist: [] };
   }
   function bkFrac() {
     if (!BKP) return 0;
     if (BKP.mode === 'frac') return Math.max(0, Math.min(1, BKP.frac || 0));
-    var tot = BKP.totPhoto + BKP.totSheet + 1;
-    if (tot < 1) return 0;
-    return Math.max(0, Math.min(1, (BKP.photo + BKP.sheet + BKP.tail) / tot));
+    // 일 양을 알고 있으면 그걸로 센다 — 파일 개수보다 실제 걸리는 시간에 훨씬 가깝다
+    var f;
+    if (BKP.totCost > 0) f = (BKP.cost + (BKP.tail ? BKP.tailCost : 0)) / BKP.totCost;
+    else {
+      var tot = BKP.totPhoto + BKP.totSheet + 1;
+      f = tot < 1 ? 0 : (BKP.photo + BKP.sheet + BKP.tail) / tot;
+    }
+    f = Math.max(0, Math.min(1, f));
+    // 어림이 바뀌어도 막대가 **뒤로 가지는 않게** 한다
+    BKP.seen = Math.max(BKP.seen || 0, f);
+    return BKP.seen;
   }
-  function bkCount(isPhoto, n) {
+  function bkCount(isPhoto, n, isSkip) {
     if (!BKP) return;
     if (isPhoto) BKP.photo += (n || 1); else BKP.sheet += (n || 1);
+    if (isSkip) BKP.skip += (n || 1);
+  }
+  // 해낸 '일 양' 을 더한다 (바이트와 같은 단위)
+  function bkWork(c) { if (BKP) BKP.cost += (c || 0); }
+  /* 남은 시간 — 처음부터의 **평균 속도**가 아니라 **최근 6초의 속도**로 본다.
+     건너뛰기(빠름)와 사진 쓰기(느림)가 섞여 있어 평균을 쓰면 크게 빗나간다.
+     어차피 어림이므로 10초 단위로 반올림한다 — 1초씩 깜빡이면 더 못 미더워 보인다. */
+  function bkEta(fr) {
+    var now = Date.now(), h = BKP.hist;
+    if (!h.length || now - h[h.length - 1][0] > 250) h.push([now, fr]);
+    while (h.length > 2 && now - h[0][0] > 6000) h.shift();
+    var a = h[0], b = h[h.length - 1], dt = (b[0] - a[0]) / 1000, df = b[1] - a[1];
+    if (dt < 1.5 || df <= 0.0005) return -1;
+    var left = (1 - fr) * dt / df;
+    if (!isFinite(left) || left < 0 || left > 86400) return -1;
+    return Math.round(left / 10) * 10;
   }
   function bkPaint() {
     if (!BKP || !$('bkPct')) return;
@@ -1716,13 +1852,16 @@
       $('bkPhoto').textContent = BKP.photo;
       $('bkSheet').textContent = BKP.sheet;
       $('bkProjN').textContent = BKP.pi;
+      // 막대가 빨리 차는 이유를 바로 알 수 있게 '건너뜀' 을 함께 적는다
+      if ($('bkPhotoL')) $('bkPhotoL').textContent = BKP.skip ? ('사진 · 건너뜀 ' + BKP.skip) : '사진';
     }
     var c = $('bkCur'); if (c) c.textContent = BKP.proj || '…';
     var w = $('bkWhat'); if (w) w.textContent = BKP.what || '';
     var el = (Date.now() - BKP.t0) / 1000;
     $('bkEl').textContent = '지난 시간 ' + mmss(el);
     // 남은 시간은 어느 정도 진행된 뒤에만 — 초반 어림은 많이 틀린다
-    $('bkLeft').textContent = (fr > 0.08 && el > 2.5) ? ('남은 시간 약 ' + mmss(el / fr - el)) : '';
+    var eta = (fr > 0.03 && el > 3) ? bkEta(fr) : -1;
+    $('bkLeft').textContent = (eta >= 10) ? ('남은 시간 약 ' + mmss(eta)) : (eta >= 0 ? '거의 다 됐습니다' : '');
   }
   function mmss(sec) {
     sec = Math.max(0, Math.round(sec));
@@ -1744,7 +1883,7 @@
           '<div class="bkbar"><i id="bkBar"></i></div>' +
           (opt.noCells ? '' :
           '<div class="bkcnt">' +
-            '<div class="bkcell"><b><span id="bkPhoto">0</span> <em id="bkPhotoT">/ 0</em></b><span>사진</span></div>' +
+            '<div class="bkcell"><b><span id="bkPhoto">0</span> <em id="bkPhotoT">/ 0</em></b><span id="bkPhotoL">사진</span></div>' +
             '<div class="bkcell"><b><span id="bkSheet">0</span> <em id="bkSheetT">/ 0</em></b><span>야장·라벨</span></div>' +
             '<div class="bkcell"><b><span id="bkProjN">0</span> <em id="bkProjT">/ 0</em></b><span>과제</span></div>' +
           '</div>') +
@@ -1770,16 +1909,18 @@
   // 확인 팝업이 진행 화면을 덮어썼다 — 다시 그린다
   function backupReopen() {
     if (!BKP) return;
-    var keep = { photo: BKP.photo, sheet: BKP.sheet, totPhoto: BKP.totPhoto, totSheet: BKP.totSheet,
-                 pi: BKP.pi, totProj: BKP.totProj, proj: BKP.proj, what: BKP.what, t0: BKP.t0, tail: BKP.tail };
+    var keep = { photo: BKP.photo, sheet: BKP.sheet, skip: BKP.skip, totPhoto: BKP.totPhoto, totSheet: BKP.totSheet,
+                 pi: BKP.pi, totProj: BKP.totProj, proj: BKP.proj, what: BKP.what, t0: BKP.t0, tail: BKP.tail,
+                 cost: BKP.cost, totCost: BKP.totCost, tailCost: BKP.tailCost, hist: BKP.hist };
     backupProgress(keep.proj);
     BKP = keep;
-    bkTotals(keep.totPhoto, keep.totSheet, keep.totProj);
+    bkTotals(keep.totPhoto, keep.totSheet, keep.totProj, keep.totCost, keep.tailCost);
     bkPaint();
   }
-  function bkTotals(p, sh, pr) {
+  function bkTotals(p, sh, pr, totCost, tailCost) {
     if (!BKP) return;
     BKP.totPhoto = p; BKP.totSheet = sh; BKP.totProj = pr;
+    if (totCost != null) { BKP.totCost = totCost; BKP.tailCost = tailCost || 0; }
     if ($('bkPhotoT')) { $('bkPhotoT').textContent = '/ ' + p; $('bkSheetT').textContent = '/ ' + sh; $('bkProjT').textContent = '/ ' + pr; }
     bkPaint();
   }
@@ -1877,13 +2018,17 @@
       if (dir) {
         // ── 폴더 저장 ── 과제 하나씩 모아 바로 쓰고 비운다 (사진이 커도 메모리 부담이 적다)
         var writer = makeDirWriter(dir, flat), failed = null;
+        // 시작하기 전에 폴더를 한 번만 훑는다 — 무엇을 건너뛸지 미리 알면
+        // 퍼센트가 맞고, 건너뛸 사진은 읽지도 않아 훨씬 빨라진다
+        if (BKP) bkSetWhat('저장된 파일 살펴보는 중…', '…');
+        var pre = await scanDirFiles(dir, flat);
         try {
-          b = await buildBackupFiles(bkStep, function (fs) { return writer.write(fs, bkStep); });
+          b = await buildBackupFiles(bkStep, function (fs) { return writer.write(fs, bkStep); }, pre, flat);
         } catch (we) { failed = we; }
         if (!failed) {
           if (!b || !b.projects) { closeOverlay(); toast('백업할 자료가 없습니다'); return; }
           var sk0 = writer.skipped();
-          if (!quiet) await bkDone('백업 완료', '과제 ' + b.projects + '개 · 파일 ' + writer.written() + '개' +
+          if (!quiet) await bkDone('백업 완료', '과제 ' + b.projects + '개 · 파일 ' + (writer.written() + sk0) + '개' +
             (sk0 ? '<br>이미 있는 사진 ' + sk0 + '장은 건너뛰었습니다' : '') + '<br>' + mmss((Date.now() - (BKP ? BKP.t0 : Date.now())) / 1000) + ' 걸렸습니다');
           closeOverlay();
           var sk = writer.skipped();
@@ -5469,23 +5614,24 @@
       // 백업과 같이 **전체 개수를 먼저 세어** 막대가 고르게 움직이게 한다
       var hasObs0 = {};
       allObs.forEach(function (r0) { hasObs0[r0.genId] = 1; });
-      var tP = 0, tS = 0;
+      var tP = 0, tS = 0, tC = 0;
       list.forEach(function (p0) {
-        var any = false;
-        p0.items.forEach(function (it) {
-          if (opts.photos !== false) tP += (phIdx[it.g.id] || []).length;
-          if (hasObs0[it.g.id]) any = true;
-        });
-        if (opts.labels !== false) tS += 1;
-        if (opts.csv !== false && any) tS += 1 + (opts.xlsx !== false ? 1 : 0);
+        var any = false, nS = 0;
+        p0.items.forEach(function (it) { if (hasObs0[it.g.id]) any = true; });
+        if (opts.photos !== false) planProjImages(p0, allObs, phIdx).forEach(function (e) { tP++; tC += W_FILE + e.bytes; });
+        if (opts.labels !== false) nS += 1;
+        if (opts.csv !== false && any) nS += 1 + (opts.xlsx !== false ? 1 : 0);
+        tS += nS; tC += W_PROJ + nS * W_FILE;
       });
-      bkTotals(tP, tS, list.length);
+      var tTail = Math.round(tC * 0.10);               // ZIP 으로 묶는 몫
+      bkTotals(tP, tS, list.length, tC + tTail, tTail);
       var stamp = ymd(), files = [], nPhoto = 0;
       for (var i = 0; i < list.length; i++) {
         bkSetWhat('자료 모으는 중', list[i].name, i + 1);
         await bkYield();
+        bkWork(W_PROJ);
         var r = await projExportFiles(list[i], stamp, opts, allObs, phIdx);
-        r.files.forEach(function (f0) { bkCount(!!f0.photo); });
+        r.files.forEach(function (f0) { bkCount(!!f0.photo); bkWork(W_FILE + (f0.data ? f0.data.length : 0)); });
         bkPaint();
         files = files.concat(r.files); nPhoto += r.photos;
       }
@@ -5711,41 +5857,80 @@
    * 큰 글자(base64)까지 읽어 온다. 과제·세대 수만큼 되풀이되면 백업이 느려진다.
    * 그래서 한 번만 훑어 세대별 목록을 만들어 두고, 실제 사진은 쓸 때 id 로 하나씩 꺼낸다.
    */
-  function photoIndexByGen() {
+  function photoCount() {
     return new Promise(function (res) {
-      var idx = {}, r = os('photos', 'readonly').openCursor();
+      try { var r = os('photos', 'readonly').count(); r.onsuccess = function () { res(r.result || 0); }; r.onerror = function () { res(0); }; }
+      catch (e) { res(0); }
+    });
+  }
+  /* 사진 목록 읽기 — 사진이 많으면 여기서만 몇 초가 간다.
+     그동안 막대가 0% 에 멈춰 있지 않도록 몇 장째인지·몇 바이트째인지 알려 준다. */
+  function photoIndexByGen(onStep) {
+    return new Promise(function (res) {
+      var idx = {}, r = os('photos', 'readonly').openCursor(), seen = 0, sum = 0;
       r.onsuccess = function (e) {
         var c = e.target.result;
         if (c) {
-          var v = c.value;
+          var v = c.value, bb = dataURLBytes(v.anno || v.orig);
+          seen++; sum += bb;
+          if (onStep && (seen % 25) === 0) onStep(seen, sum);
           (idx[v.genId] = idx[v.genId] || []).push({
             id: v.id, genId: v.genId, lineId: v.lineId, indiv: v.indiv,
             traitId: v.traitId, traitName: v.traitName, date: v.date,
-            createdAt: v.createdAt, updatedAt: v.updatedAt
+            createdAt: v.createdAt, updatedAt: v.updatedAt,
+            // 저장될 파일의 크기 — 값을 이미 읽고 있으니 세어 두는 건 공짜다
+            bytes: bb
           });
           c.continue();
         } else {
           Object.keys(idx).forEach(function (k) { idx[k].sort(function (a, b) { return a.createdAt - b.createdAt; }); });
+          if (onStep) onStep(seen, sum);
           res(idx);
         }
       };
       r.onerror = function () { res(idx); };
     });
   }
-  function collectProjImages(p, allObs, phIdx) {
+  /* 과제의 사진 목록을 **본문을 읽지 않고** 이름·크기만으로 먼저 세운다.
+     백업을 시작하기 전에 '무엇을 건너뛸지' 알아내는 데 쓴다.
+     이름 짓는 규칙과 겹칠 때 (2) 를 붙이는 순서는 collectProjImages 와 똑같아야 한다. */
+  function planProjImages(p, allObs, phIdx) {
+    var items = (p && p.items) || [], out = [], used = {};
+    function take(name) { var n = name, c = 2; while (used[n]) { n = name.replace(/\.jpg$/, '') + '(' + (c++) + ').jpg'; } used[n] = 1; return n; }
+    items.forEach(function (it) {
+      (phIdx[it.g.id] || []).forEach(function (m) { out.push({ name: take(photoFileName(it.g, m)), bytes: m.bytes || 0 }); });
+    });
+    items.forEach(function (it) {
+      var lineById = {}; it.g.lines.forEach(function (l) { lineById[l.id] = l; });
+      (allObs || []).forEach(function (r) {
+        if (r.genId !== it.g.id || typeof r.value !== 'string' || r.value.indexOf('data:image') !== 0) return;
+        var t = traitOfGen(it.g, r.traitId), l = lineById[r.lineId] || {};
+        out.push({ name: take(safeName(saveNameOf(it.g.projName)) + '_' + safeName(l.label || r.lineId) + '_' + r.indiv + '_' + safeName(t ? t.name : r.traitId) + '_' + fullDateOf(r.date, r.updatedAt) + '.jpg'), bytes: dataURLBytes(r.value) });
+      });
+    });
+    return out;
+  }
+  // skipSet 을 주면 그 이름의 사진은 **데이터베이스에서 읽지도 않는다** (다시 백업이 빨라지는 핵심)
+  function collectProjImages(p, allObs, phIdx, skipSet, onPhoto) {
     p = p || projectOf(curProjKey());
     var items = (p && p.items) || [];
     var out = [], used = {};
-    function push(name, dataUrl, ts) { var n = name, c = 2; while (used[n]) { n = name.replace(/\.jpg$/, '') + '(' + (c++) + ').jpg'; } used[n] = 1; out.push({ name: n, url: dataUrl, ts: ts || Date.now() }); }
+    function take(name) { var n = name, c = 2; while (used[n]) { n = name.replace(/\.jpg$/, '') + '(' + (c++) + ').jpg'; } used[n] = 1; return n; }
+    function push(name, dataUrl, ts) { out.push({ name: take(name), url: dataUrl, ts: ts || Date.now() }); }
     var seq = Promise.resolve();
     items.forEach(function (it) {
       seq = seq.then(function () {
-        if (!phIdx) return photosForGen(it.g.id);                    // 예전 방식 (한 과제만 다룰 때)
-        var metas = phIdx[it.g.id] || [], got = [];
+        if (!phIdx) return photosForGen(it.g.id).then(function (ps) { ps.forEach(function (ph) { push(photoFileName(it.g, ph), ph.anno || ph.orig, ph.updatedAt || ph.createdAt); }); });
+        var metas = phIdx[it.g.id] || [];
         return metas.reduce(function (q, m) {
-          return q.then(function () { return photoGet(m.id); }).then(function (ph) { if (ph) got.push(ph); });
-        }, Promise.resolve()).then(function () { return got; });
-      }).then(function (ps) { ps.forEach(function (ph) { push(photoFileName(it.g, ph), ph.anno || ph.orig, ph.updatedAt || ph.createdAt); }); });
+          return q.then(function () {
+            var nm = take(photoFileName(it.g, m)), ts = m.updatedAt || m.createdAt;
+            // 이미 폴더에 있는 것으로 미리 확인된 사진 — 읽지 않고 '건너뜀' 으로만 남긴다
+            if (skipSet && skipSet[nm]) { var e0 = { name: nm, url: null, ts: ts, skip: true, bytes: m.bytes || 0 }; out.push(e0); if (onPhoto) onPhoto(e0); return; }
+            return photoGet(m.id).then(function (ph) { if (!ph) return; var e1 = { name: nm, url: ph.anno || ph.orig, ts: ts, bytes: m.bytes || 0 }; out.push(e1); if (onPhoto) onPhoto(e1); });
+          });
+        }, Promise.resolve());
+      });
     });
     return seq.then(function () { return allObs || obsAll(); }).then(function (all) {
       items.forEach(function (it) {

@@ -340,7 +340,7 @@ html.cm-sliding.cm-back::view-transition-new(root){animation-name:cmSlideInBack}
 .bkcell{flex:1;min-width:0;background:var(--surface-2);border:0.5px solid var(--border);border-radius:11px;padding:10px 9px}
 .bkcell b{display:block;font-size:17px;font-weight:700}
 .bkcell b em{font-size:11px;color:var(--text-muted);font-weight:400;font-style:normal}
-.bkcell span{display:block;font-size:10.5px;color:var(--text-muted);margin-top:2px}
+.bkcell span{display:block;font-size:10.5px;color:var(--text-muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bkcur{margin-top:16px;background:var(--surface-2);border:0.5px solid var(--border);border-radius:11px;padding:11px 12px}
 .bkcur .k{font-size:10.5px;color:var(--green-d);font-weight:600}
 .bkcur .v{font-size:13px;font-weight:600;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
