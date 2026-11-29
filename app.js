@@ -5,7 +5,7 @@
 
   // ===== 버전 =====
   // 앱을 업데이트할 때 이 날짜만 바꾸면 홈 화면의 버전정보가 갱신됩니다. (형식: 연.월.일 — 26.8.8 = 2026년 8월 8일)
-  var APP_VERSION = '26.11.29 23:14';
+  var APP_VERSION = '26.11.29 23:37';
 
   /* ===== 화면 색 — 자동(휴대폰 설정) · 밝게 · 어둡게 ===== */
   var THEME_KEY = 'cmTheme';
@@ -7336,18 +7336,18 @@
     if (document.getElementById('ovl')) return;
     var n = S.bkPending || 0, ever = !!S.lastBackup;
     var msg = n
-      ? '마지막 백업 이후 저장한 조사값이 <b style="color:var(--amber)">' + n + '건</b> 있습니다.<br>닫기 전에 <b>기기 백업</b>을 해두시면 안전합니다.'
-      : (ever ? '마지막 백업 ' + bkWhen(S.lastBackup) + ' 이후 새로 저장된 자료가 없습니다.<br>그대로 닫아도 괜찮습니다.'
+      ? '마지막 백업 이후 기록한 조사값이 <b style="color:var(--amber)">' + n + '건</b> 있습니다.<br>닫기 전에 <b>기기 백업</b>을 해두시면 안전합니다.'
+      : (ever ? '마지막 백업 ' + bkWhen(S.lastBackup) + ' 이후 새로 기록된 자료가 없습니다.<br>그대로 닫아도 괜찮습니다.'
               : '아직 기기 백업을 한 적이 없습니다.<br>닫기 전에 <b>기기 백업</b>을 해두시면 안전합니다.');
     openOverlay(
       '<div class="ovl-title">' + ico('device-floppy', 'var(--green-d)', 18) + ' 앱을 닫을까요?</div>' +
       '<div class="ovl-msg" style="line-height:1.7">' + msg + '</div>' +
       '<div style="margin-top:12px;display:flex;flex-direction:column;gap:8px">' +
-        '<button class="btn' + (n ? ' primary' : '') + '" id="xbBackup" style="height:48px;font-size:14.5px;display:flex;align-items:center;justify-content:center;gap:7px">' + ico('device-floppy', n ? 'var(--on-green)' : 'var(--text-primary)', 18) + ' 지금 기기 백업</button>' +
+        '<button class="btn primary" id="xbBackup" style="height:48px;font-size:14.5px;display:flex;align-items:center;justify-content:center;gap:7px">' + ico('device-floppy', 'var(--on-green)', 18) + ' 기기 백업 하기</button>' +
       '</div>' +
       '<div style="font-size:11px;color:var(--text-muted);margin-top:9px;line-height:1.6">백업은 다운로드 폴더의 <b>CropMemo</b> 폴더에 저장됩니다. 기기에 저장된 자료는 앱을 닫아도 지워지지 않습니다.</div>' +
-      '<div class="ovl-btns"><button class="btn" id="xbStay">계속 쓰기</button>' +
-        '<button class="btn' + (n ? '' : ' primary') + '" id="xbClose"' + (n ? ' style="color:var(--danger);border-color:var(--danger-br)"' : '') + '>' + (n ? '그냥 닫기' : '닫기') + '</button></div>'
+      '<div class="ovl-btns"><button class="btn" id="xbStay">이어 조사 하기</button>' +
+        '<button class="btn" id="xbClose"' + (n ? ' style="color:var(--danger);border-color:var(--danger-br)"' : '') + '>' + (n ? '그냥 닫기' : '닫기') + '</button></div>'
     );
     $('xbStay').onclick = closeOverlay;
     $('xbBackup').onclick = function () { closeOverlay(); startBackup(); };
