@@ -5,7 +5,7 @@
 
   // ===== 버전 =====
   // 앱을 업데이트할 때 이 날짜만 바꾸면 홈 화면의 버전정보가 갱신됩니다. (형식: 연.월.일 — 26.8.8 = 2026년 8월 8일)
-  var APP_VERSION = '26.11.28 22:59';
+  var APP_VERSION = '26.11.29 23:14';
 
   /* ===== 화면 색 — 자동(휴대폰 설정) · 밝게 · 어둡게 ===== */
   var THEME_KEY = 'cmTheme';
@@ -1755,6 +1755,7 @@
     if (step) TIP.at = (TIP.at + step + TIP.order.length) % TIP.order.length;
     var t = TIPS[TIP.order[TIP.at]];
     slot.innerHTML =
+      '<div class="tiphd"><span>앱 기능 안내</span><i class="ln"></i><span class="rt">좌우로 밀어 보세요</span></div>' +
       '<div class="tipc">' +
         '<span class="cat" style="background:' + (TIP_CAT[t[0]] || 'var(--green)') + '">' + esc(t[0]) + '</span>' +
         '<div class="ti">' + esc(t[1]) + '</div>' +
@@ -7358,22 +7359,15 @@
         return;                                // 여기서는 시간 제한을 두지 않는다 — 안내가 떠 있는 동안은 유효
       }
       /* 브라우저·홈화면 PWA — 웹페이지는 자기가 열지 않은 탭을 닫을 수 없다(브라우저 보안).
-         window.close() 가 먹는 경우(스크립트로 연 창)만 바로 닫히고, 아니면 솔직히 알려 준다.
+         window.close() 가 먹는 경우(스크립트로 연 창)만 바로 닫힌다.
+         닫히지 않았을 때 뜨던 '탭은 앱이 닫을 수 없습니다' 안내 팝업은 **사용자 요청으로 뺐다(26.11.29).**
+         다시 넣지 말 것 — 닫으려 할 때마다 한 번 더 눌러야 해서 성가시다.
          history.back() 은 armBack() 으로 쌓아 둔 자리만 되감아 아무 일도 일어나지 않으므로 쓰지 않는다. */
       closeOverlay();
       try { window.close(); } catch (e) {}
       setTimeout(function () {
         if (document.getElementById('view-home') === null) return;   // 이미 닫혔다
-        S._exitOk = false; S._exiting = false;
-        openOverlay(
-          '<div class="ovl-title">' + ico('alert-triangle', 'var(--amber)', 18) + ' 탭은 앱이 닫을 수 없습니다</div>' +
-          '<div class="ovl-msg" style="line-height:1.8">브라우저에서 연 화면은 <b>브라우저만 닫을 수 있습니다.</b><br>' +
-            '탭을 직접 닫아 주세요. 기기에 저장된 자료는 그대로 남습니다.</div>' +
-          '<div style="margin-top:12px;padding:11px 13px;background:var(--green-t);border-radius:10px;font-size:11.5px;color:var(--green-ink);line-height:1.7">' +
-            ico('info-circle', 'var(--green-ink)', 12) + ' <b>홈 화면에 추가</b>해서 쓰시면 보통 앱처럼 뒤로가기로 닫힙니다.</div>' +
-          '<div class="ovl-btns"><button class="btn primary" id="xwOk">알겠습니다</button></div>'
-        );
-        $('xwOk').onclick = closeOverlay;
+        S._exitOk = false; S._exiting = false;                       // 안 닫혔으면 평소대로 되돌린다
       }, 700);
     };
   }

@@ -331,7 +331,8 @@ html.cm-sliding.cm-back::view-transition-new(root){animation-name:cmSlideInBack}
   padding-top:calc(30px + env(safe-area-inset-top));padding-bottom:calc(26px + env(safe-area-inset-bottom))}
 .bkhead{display:flex;align-items:center;gap:9px;font-size:13.5px;font-weight:600;color:var(--text-secondary);flex:0 0 auto}
 .bkico{width:30px;height:30px;border-radius:9px;background:var(--green-t);display:flex;align-items:center;justify-content:center;flex:0 0 auto}
-.bkmid{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;justify-content:center}
+.bkmid{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;justify-content:center;
+  padding-bottom:min(9vh,84px)}
 .bkpct{font-size:52px;font-weight:700;letter-spacing:-.03em;line-height:1}
 .bkpct small{font-size:22px;font-weight:600;color:var(--text-muted);margin-left:3px}
 .bkbar{height:10px;border-radius:6px;background:var(--surface-1);overflow:hidden;margin-top:14px;border:0.5px solid var(--border)}
@@ -356,7 +357,11 @@ html.cm-sliding.cm-back::view-transition-new(root){animation-name:cmSlideInBack}
 .bkdone .s{font-size:12.5px;color:var(--text-secondary);text-align:center;line-height:1.75}
 
 /* ===== 기다리는 동안 보여 주는 기능 소개 (26.11.28) ===== */
-.tipslot{margin-top:14px;min-height:0}
+.tipslot{margin-top:18px;min-height:0}
+.tiphd{display:flex;align-items:center;gap:8px;margin-bottom:7px;
+  font-size:11px;font-weight:600;color:var(--text-muted)}
+.tiphd .ln{flex:1;height:1px;background:var(--border)}
+.tiphd .rt{font-weight:400}
 .tipc{background:var(--surface-2);border:0.5px solid var(--border);border-radius:13px;padding:13px 14px;
   animation:tipIn .45s cubic-bezier(.32,.72,0,1) both;user-select:none;-webkit-user-select:none}
 @keyframes tipIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
