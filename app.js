@@ -5,7 +5,7 @@
 
   // ===== 버전 =====
   // 앱을 업데이트할 때 이 날짜만 바꾸면 홈 화면의 버전정보가 갱신됩니다. (형식: 연.월.일 — 26.8.8 = 2026년 8월 8일)
-  var APP_VERSION = '26.11.29 23:37';
+  var APP_VERSION = '26.12.3 11:41';
 
   /* ===== 화면 색 — 자동(휴대폰 설정) · 밝게 · 어둡게 ===== */
   var THEME_KEY = 'cmTheme';
@@ -4079,6 +4079,7 @@
         '</div>' +
         '<div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--text-secondary);margin-bottom:6px"><span>' + ico('seeding', 'var(--green)', 13) + ' 개체 순번 (탭 이동)</span><span><span style="color:var(--gold)">★</span> 선발 · <span id="mIhint"></span></span></div>' +
         '<div class="grid" id="mIndiv" style="gap:4px"></div>' +
+        '<div class="mlgd"><span><i class="mk mk-some"></i>일부 적음</span><span><i class="mk mk-all"></i>다 적음</span><span><i class="mk mk-cur"></i>지금 칸</span></div>' +
         '<div id="mIfoot" style="font-size:11px;color:var(--text-muted);margin-top:6px"></div>' +
         '<div style="height:1px;background:var(--border);margin:12px 0"></div>' +
         '<div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--text-secondary);margin-bottom:6px"><span>' + ico('layout-grid', 'var(--green)', 12) + ' 조합·계통 순번 · 과제 전체 (탭 이동)</span><span><span style="color:var(--gold-lite)">★</span> 계통 · <span style="color:var(--gold);font-size:8px">★</span> 개체</span></div>' +
@@ -4099,10 +4100,9 @@
       if (S.showSelOnly && !S.indivSel[l.id + ':' + iv]) return;
       var b = document.createElement('button'); b.className = 'mm'; b.style.width = cell + 'px'; b.style.height = cell + 'px';
       b.setAttribute('data-iv', iv);
-      if (iv === S.indiv) { b.style.background = 'var(--green)'; b.style.color = 'var(--on-green)'; b.style.borderColor = 'var(--green-d)'; }
-      else if (indivEntered(l.id, iv)) { b.style.background = 'var(--green-cell)'; }
       b.textContent = iv;
-      if (S.indivSel[l.id + ':' + iv]) { var st = document.createElement('span'); st.textContent = '★'; st.style.cssText = 'position:absolute;top:-2px;right:0;font-size:9px;color:' + (iv === S.indiv ? 'var(--on-green)' : 'var(--gold)'); b.appendChild(st); }
+      paintCell(b, iv === S.indiv, indivFill(l.id, iv));
+      if (S.indivSel[l.id + ':' + iv]) { var st = document.createElement('span'); st.className = 'mstar'; st.textContent = '★'; st.style.cssText = 'position:absolute;top:-2px;right:0;font-size:9px;color:' + (iv === S.indiv ? 'var(--on-green)' : 'var(--gold)'); b.appendChild(st); }
       b.onclick = function () { S.indiv = iv; renderCollect(); };
       gi.appendChild(b); ish++;
     })(iv);
@@ -4147,14 +4147,29 @@
     for (var i = 0; i < gi.children.length; i++) {
       var b = gi.children[i], iv = +b.getAttribute('data-iv'); if (!iv) continue;
       var cur = iv === S.indiv;
-      b.style.background = cur ? 'var(--green)' : (indivEntered(l.id, iv) ? 'var(--green-cell)' : '');
-      b.style.color = cur ? 'var(--on-green)' : '';
-      b.style.borderColor = cur ? 'var(--green-d)' : '';
-      var st = b.querySelector('span'); if (st) st.style.color = cur ? 'var(--on-green)' : 'var(--gold)';
+      paintCell(b, cur, indivFill(l.id, iv));
+      var st = b.querySelector('span.mstar'); if (st) st.style.color = cur ? 'var(--on-green)' : 'var(--gold)';
     }
     var ih = $('mIhint'); if (ih) ih.textContent = '현재 ' + S.indiv + '/' + total();
   }
-  function indivEntered(lineId, iv) { var g = curGen(); for (var i = 0; i < g.traits.length; i++) { var t = g.traits[i]; var k = g.id + ':' + lineId + ':' + iv + ':' + t.id + ('@' + S.date); if (S.vals[k] != null && S.vals[k] !== '') return true; } return false; }
+  /* 필드맵 개체 칸 색 (26.12.3)
+       0 = 아직 안 함 · 1 = 일부만 적음 · 2 = 이 조사일의 형질을 모두 적음
+     예전에는 '하나라도 있으면' 한 가지 색이었고, 그 색마저 바탕색과 거의 같아 보이지 않았다.
+     진행률·빠진 칸 찾기의 기준('하나라도 있으면 완료')은 그대로다 — 여기서만 한 단계 더 나눈다. */
+  function indivFill(lineId, iv) {
+    var g = curGen(), ts = (g && g.traits) || [], pre = g.id + ':' + lineId + ':' + iv + ':', suf = '@' + S.date, got = 0;
+    for (var i = 0; i < ts.length; i++) {
+      var v = S.vals[pre + ts[i].id + suf];
+      if (v != null && v !== '') got++;
+    }
+    return !got ? 0 : (got >= ts.length ? 2 : 1);
+  }
+  function paintCell(b, cur, fill) {
+    b.classList.remove('mm-some', 'mm-all', 'mm-cur');
+    b.classList.add(cur ? 'mm-cur' : (fill === 2 ? 'mm-all' : (fill === 1 ? 'mm-some' : 'mm-none')));
+    if (cur || fill) b.classList.remove('mm-none');
+  }
+  function indivEntered(lineId, iv) { return indivFill(lineId, iv) > 0; }
 
   // ---------- PUBLICATION CHARTS (ggpubr style) ----------
   var CW = 720, CH = 470, CM = { l: 84, r: 26, t: 54, b: 78 };
@@ -7168,20 +7183,33 @@
   function validEmail(v) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(v || '').trim()); }
 
   // ----- 등록 화면 -----
+  /* 로그인(사용자 등록) 첫 화면 배경.
+     앱을 열 때 index.html 이 골라 둔 것(window.CM_BG)을 그대로 쓴다 — 시작 화면과 같은 그림이다.
+     그림을 더 넣으려면 index.html 의 목록에 한 줄 추가하고 login/ 폴더에 파일을 둔다. */
+  function loginBgHtml() {
+    var b = window.CM_BG || { t: 'img', s: 'login/seed.jpg' };
+    return b.t === 'vid'
+      ? '<video class="lgbg" src="' + b.s + '" poster="' + b.p + '" autoplay muted loop playsinline preload="auto"></video>'
+      : '<img class="lgbg" src="' + b.s + '" alt="">';
+  }
   function renderSignup() {
     var v = $('view-signup'), u = S.user || {};
     v.innerHTML =
-      '<div style="flex:1;display:flex;flex-direction:column;justify-content:center;padding:26px 22px">' +
-        '<div style="width:56px;height:56px;border-radius:16px;background:var(--green);display:flex;align-items:center;justify-content:center;margin-bottom:16px">' + ico('plant-2', 'var(--on-green)', 30) + '</div>' +
-        '<div style="font-size:21px;font-weight:700">사용자 등록</div>' +
-        '<div style="font-size:13px;color:var(--text-secondary);line-height:1.7;margin-top:8px">이메일과 사용자명을 입력하면 바로 시작합니다.<br>등록 정보는 앱 개선 및 관리 목적으로 사용됩니다.<br>최초 한번 등록시 추가 등록 없이 홈 화면으로 실행됩니다.</div>' +
-        '<label style="font-size:12px;color:var(--text-secondary);font-weight:500;display:block;margin-top:22px">이메일</label>' +
-        '<input class="ein" id="suEmail" type="email" inputmode="email" autocomplete="email" style="margin-top:6px" placeholder="name@company.com" value="' + esc(u.email || '') + '">' +
-        '<label style="font-size:12px;color:var(--text-secondary);font-weight:500;display:block;margin-top:14px">사용자명</label>' +
-        '<input class="ein" id="suName" autocomplete="name" style="margin-top:6px" placeholder="예) 홍길동" value="' + esc(u.name || '') + '">' +
-        '<div id="suMsg" style="font-size:12px;color:var(--amber);margin-top:10px;min-height:18px"></div>' +
-        '<button class="btn primary" id="suOk" style="width:100%;height:52px;font-size:15px;margin-top:6px;display:flex;align-items:center;justify-content:center;gap:7px">' + ico('check', 'var(--on-green)', 19) + ' 등록하고 시작하기</button>' +
-        '<div style="font-size:11px;color:var(--text-muted);margin-top:14px;line-height:1.6">인터넷이 없어도 등록됩니다. 연결되면 자동으로 서버에 반영됩니다.</div>' +
+      '<div class="lgfull">' + loginBgHtml() + '<div class="lgveil"></div>' +
+        '<div class="lgbrand">' + ico('plant-2', '#fff', 22) + ' Crop Memo Pro</div>' +
+        '<div class="lgwrap">' +
+          '<div class="lgcard">' +
+            '<div class="lgtitle">사용자 등록</div>' +
+            '<div class="lgsub">이메일과 사용자명을 입력하면 바로 시작합니다.<br>최초 한번 등록하면 다음부터 바로 홈 화면입니다.<br>등록 정보는 앱 개선 및 관리 목적으로 사용됩니다.</div>' +
+            '<label class="lgl">이메일</label>' +
+            '<input class="ein" id="suEmail" type="email" inputmode="email" autocomplete="email" placeholder="name@company.com" value="' + esc(u.email || '') + '">' +
+            '<label class="lgl">사용자명</label>' +
+            '<input class="ein" id="suName" autocomplete="name" placeholder="예) 홍길동" value="' + esc(u.name || '') + '">' +
+            '<div id="suMsg" class="lgmsg"></div>' +
+            '<button class="btn primary" id="suOk" style="width:100%;height:52px;font-size:15px;display:flex;align-items:center;justify-content:center;gap:7px">' + ico('check', 'var(--on-green)', 19) + ' 등록하고 시작하기</button>' +
+          '</div>' +
+          '<div class="lgfoot">인터넷이 없어도 등록됩니다. 연결되면 자동으로 서버에 반영됩니다.</div>' +
+        '</div>' +
       '</div>';
     var em = $('suEmail'), nm = $('suName');
     $('suOk').onclick = async function () {
@@ -7392,6 +7420,7 @@
   /* 색인을 만드는 동안(버전 3으로 올라가는 첫 실행) 빈 화면으로 멈춘 것처럼 보이지 않게 한다.
      조사값 28만 건에서 약 27초 걸렸다 — 한 번만 든다. */
   function bootBusy(kind) {
+    hideSplash(true);                      // 정리 중 안내가 가려지면 안 된다
     var v = document.getElementById('view-home'); if (!v) return;
     S._bootBusy = 1; v.classList.add('on');
     var blocked = (kind === 'blocked');
@@ -7406,6 +7435,28 @@
                    '<span style="font-size:11.5px">끝나고 나면 앱이 훨씬 빨리 열립니다.</span>') +
       '</div></div>';
   }
+  /* 시작 화면(index.html 의 #splash) 닫기.
+     · 너무 빨리 사라지면 깜빡인 것처럼 보이므로 **최소 1초**는 보여 준다.
+     · 저장 구조 정리(bootBusy)·오류 화면은 바로 치운다 — 가려져 있으면 안 되기 때문.
+     · 손으로 눌러도 바로 닫힌다. */
+  var SPL_MIN = 1000;
+  function hideSplash(now) {
+    var el = document.getElementById('splash');
+    if (!el || el._gone) return;
+    el._gone = 1;
+    var wait = now ? 0 : Math.max(0, SPL_MIN - (Date.now() - (window.__cmT0 || Date.now())));
+    setTimeout(function () {
+      el.classList.add('out');
+      setTimeout(function () {
+        try { var vd = el.querySelector('video'); if (vd) { vd.pause(); vd.removeAttribute('src'); vd.load(); } } catch (e) {}
+        if (el.parentNode) el.parentNode.removeChild(el);
+      }, 400);
+    }, wait);
+  }
+  (function () {
+    var el = document.getElementById('splash');
+    if (el) el.addEventListener('click', function () { hideSplash(true); });
+  })();
   async function boot() {
     try {
       DB = await idb(bootBusy);
@@ -7459,6 +7510,7 @@
       if (!(await kvGet('guideSeen'))) setTimeout(openGuide, 450);
       else if (!S.user || !S.user.email) go('signup');
       else guardUser();
+      hideSplash();                        // 여기까지 오면 홈이 다 그려져 있다
       if (navigator.onLine && S.settings.syncOn !== false && S.settings.syncUrl) trySync(true);
       // 하루 한 번 자동 백업 — 조용히 할 수 있을 때만 (폴더를 정해 두었거나 안드로이드 앱)
       checkBackupDir().then(function () {
@@ -7468,6 +7520,7 @@
     } catch (err) { showBootError(err); }
   }
   function showBootError(err) {
+    hideSplash(true);
     var v = document.getElementById('view-home'); if (!v) return;
     ['collect', 'export', 'settings', 'new', 'genedit', 'analysis', 'bulk', 'ocr', 'photo', 'draw', 'voice', 'write'].forEach(function (x) { var s = document.getElementById('view-' + x); if (s) s.classList.remove('on'); });
     v.classList.add('on');

@@ -372,3 +372,58 @@ html.cm-sliding.cm-back::view-transition-new(root){animation-name:cmSlideInBack}
 .tipdots{display:flex;gap:4px;justify-content:center;margin-top:9px}
 .tipdots i{width:5px;height:5px;border-radius:50%;background:var(--border-strong);display:block;transition:width .2s}
 .tipdots i.on{background:var(--green);width:13px;border-radius:3px}
+
+/* ===== 시작 화면 · 로그인(사용자 등록) 배경 (26.12.2) =====
+   배경 그림은 login/ 폴더에 두고, 앱을 열 때 index.html 이 하나를 무작위로 고른다.
+   시작 화면과 등록 화면이 같은 그림을 쓴다(한 번 받은 것을 그대로 쓰므로 빠르다). */
+.splash{position:fixed;inset:0;z-index:500;overflow:hidden;background:#10140F;
+  opacity:1;transition:opacity .4s ease}
+.splash.out{opacity:0;pointer-events:none}
+.splbg,.splbg>img,.splbg>video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.splveil{position:absolute;inset:0;background:linear-gradient(180deg,rgba(8,12,7,.42) 0%,rgba(8,12,7,.58) 55%,rgba(8,12,7,.78) 100%)}
+.splmid{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;padding:24px}
+.splmark{width:64px;height:64px;border-radius:19px;background:rgba(99,153,34,.92);display:flex;align-items:center;justify-content:center;
+  box-shadow:0 8px 26px rgba(0,0,0,.4);margin-bottom:14px}
+.splname{font-size:23px;font-weight:700;color:#fff;letter-spacing:-.01em;text-shadow:0 1px 10px rgba(0,0,0,.5)}
+.splsub{font-size:12.5px;color:rgba(255,255,255,.8);text-shadow:0 1px 8px rgba(0,0,0,.5)}
+.spldot{position:absolute;left:0;right:0;bottom:42px;display:flex;gap:6px;justify-content:center}
+.spldot i{width:6px;height:6px;border-radius:50%;background:rgba(255,255,255,.55);display:block;animation:splb 1.1s ease-in-out infinite}
+.spldot i:nth-child(2){animation-delay:.15s}
+.spldot i:nth-child(3){animation-delay:.3s}
+@keyframes splb{0%,100%{opacity:.35;transform:translateY(0)}50%{opacity:1;transform:translateY(-4px)}}
+@media (prefers-reduced-motion: reduce){.spldot i{animation:none;opacity:.7}}
+
+/* 로그인(사용자 등록) — 전체 배경 */
+.lgfull{position:relative;flex:1;min-height:0;overflow:hidden}
+.lgbg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.lgveil{position:absolute;inset:0;background:linear-gradient(180deg,rgba(8,12,7,.45) 0%,rgba(8,12,7,.62) 45%,rgba(8,12,7,.82) 100%)}
+.lgbrand{position:absolute;top:28px;left:22px;display:flex;align-items:center;gap:8px;
+  font-size:17px;font-weight:700;color:#fff;text-shadow:0 1px 6px rgba(0,0,0,.5)}
+.lgwrap{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:flex-end;padding:26px 20px 24px;overflow:auto}
+.lgcard{background:var(--surface-2);border:0.5px solid var(--border);border-radius:18px;padding:18px 18px 20px;
+  box-shadow:0 10px 34px rgba(0,0,0,.3)}
+.lgtitle{font-size:21px;font-weight:700}
+.lgsub{font-size:12.5px;color:var(--text-secondary);line-height:1.7;margin-top:8px}
+.lgl{font-size:12px;color:var(--text-secondary);font-weight:500;display:block;margin-top:14px;margin-bottom:6px}
+.lgmsg{font-size:12px;color:var(--amber);margin:10px 0 6px;min-height:18px}
+.lgfoot{font-size:11px;color:rgba(255,255,255,.72);text-align:center;margin-top:12px;line-height:1.6;
+  text-shadow:0 1px 6px rgba(0,0,0,.5)}
+
+/* ===== 필드맵 개체 칸 — 조사한 만큼 색이 진해진다 (26.12.3) ===== */
+:root{--cell-some-bg:#EDF5E0;--cell-some-ink:#4A7A16;--cell-some-br:#CBE0A6;
+      --cell-all-bg:#CDE3AA;--cell-all-ink:#2B5309;--cell-all-br:#A4C675}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --cell-some-bg:#243018;--cell-some-ink:#90C35C;--cell-some-br:#3B5126;
+  --cell-all-bg:#364C20;--cell-all-ink:#CBEB9A;--cell-all-br:#5A7F34} }
+:root[data-theme="dark"]{
+  --cell-some-bg:#243018;--cell-some-ink:#90C35C;--cell-some-br:#3B5126;
+  --cell-all-bg:#364C20;--cell-all-ink:#CBEB9A;--cell-all-br:#5A7F34}
+.mm-some{background:var(--cell-some-bg);color:var(--cell-some-ink);border-color:var(--cell-some-br)}
+.mm-all{background:var(--cell-all-bg);color:var(--cell-all-ink);border-color:var(--cell-all-br);font-weight:600}
+.mm-cur{background:var(--green);color:var(--on-green);border-color:var(--green-d);font-weight:700}
+.mlgd{display:flex;gap:12px;flex-wrap:wrap;margin-top:8px;font-size:10.5px;color:var(--text-muted)}
+.mlgd span{display:inline-flex;align-items:center;gap:4px}
+.mk{width:11px;height:11px;border-radius:3px;display:block;border:0.5px solid var(--border-strong)}
+.mk-some{background:var(--cell-some-bg);border-color:var(--cell-some-br)}
+.mk-all{background:var(--cell-all-bg);border-color:var(--cell-all-br)}
+.mk-cur{background:var(--green);border-color:var(--green-d)}

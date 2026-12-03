@@ -57,6 +57,37 @@ try{document.documentElement.setAttribute('data-theme',localStorage.getItem('cmT
 </div>
 <div id="toast" class="toast"></div>
 
+<!-- 시작 화면 — 앱을 열 때마다 배경 그림이 무작위로 바뀐다.
+     app.js 가 불리기 전에 **첫 그림으로** 깔려야 하므로 여기서 직접 만든다. -->
+<div id="splash" class="splash">
+  <div class="splbg" id="splashBg"></div>
+  <div class="splveil"></div>
+  <div class="splmid">
+    <div class="splmark"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9a10 10 0 0 1 10 10"/><path d="M12 19a10 10 0 0 1 10-10"/><path d="M12 19V9"/><path d="M12 9a5 5 0 0 1 5-5h1a5 5 0 0 1-5 5z"/></svg></div>
+    <div class="splname">Crop Memo Pro</div>
+    <div class="splsub">종자연구소 야장</div>
+  </div>
+  <div class="spldot"><i></i><i></i><i></i></div>
+</div>
+<script>
+/* 이 번 실행에서 쓸 배경을 **한 번만** 고른다. 시작 화면과 사용자 등록 화면이 같은 그림을 쓴다. */
+(function () {
+  window.__cmT0 = Date.now();
+  var L = [{ t: 'img', s: 'login/seed.jpg' }, { t: 'vid', s: 'login/veg.mp4', p: 'login/veg.jpg' }];
+  var b = L[Math.floor(Math.random() * L.length)];
+  window.CM_BG = b;
+  var el = document.getElementById('splashBg');
+  el.innerHTML = (b.t === 'vid')
+    ? '<video src="' + b.s + '" poster="' + b.p + '" autoplay muted loop playsinline preload="auto"></video>'
+    : '<img src="' + b.s + '" alt="">';
+  // 앱이 시작되지 못해 아무도 안 치울 때를 대비한 안전장치 — 시작 화면이 오류를 가리면 안 된다
+  setTimeout(function () {
+    var e = document.getElementById('splash');
+    if (e) { e.classList.add('out'); setTimeout(function () { if (e.parentNode) e.parentNode.removeChild(e); }, 450); }
+  }, 15000);
+})();
+</script>
+
 <script src="native-bridge.js"></script>
 <script src="icons.js"></script>
 <script src="app.js"></script>
