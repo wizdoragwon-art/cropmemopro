@@ -9,7 +9,7 @@ try{document.documentElement.setAttribute('data-theme',localStorage.getItem('cmT
 </script>
 <!-- 이 판 번호는 app.js 의 APP_VERSION 과 **반드시 같아야** 한다.
      다르면 캐시가 섞인 것이므로 app.js 가 스스로 캐시를 비우고 다시 받는다. -->
-<meta name="cm-build" content="26.12.11 21:42">
+<meta name="cm-build" content="26.12.11 22:05">
 <meta name="theme-color" content="#639922">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/favicon-32.png" sizes="32x32">
@@ -61,13 +61,40 @@ try{document.documentElement.setAttribute('data-theme',localStorage.getItem('cmT
 <div id="toast" class="toast"></div>
 
 
+<!-- 앱 여는 화면 — login/ 의 그림이 열 때마다 무작위로 바뀐다. 로그인 화면도 같은 그림을 쓴다.
+     app.js 가 읽히기 전에 첫 그림으로 깔려야 하므로 여기서 직접 만든다.
+     style 을 태그에 직접 적어 둔 것은 **styles.css 가 없거나 옛 판이어도 화면이 무너지지 않게** 하기 위함이다. -->
+<div id="splash" class="splash" style="position:fixed;inset:0;z-index:500;background:#141813;overflow:hidden">
+  <div class="splbg" id="splashBg" style="position:absolute;inset:0"></div>
+  <div class="splveil" style="position:absolute;inset:0"></div>
+  <div class="splmid" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center">
+    <div class="splmark">
+      <svg width="34" height="34" viewBox="0 0 24 24" fill="none" style="display:block">
+        <path d="M12 10a6 6 0 0 0 -6 -6h-3v2a6 6 0 0 0 6 6h3z" fill="#fff"/>
+        <path d="M12 14a6 6 0 0 1 6 -6h3v1a6 6 0 0 1 -6 6h-3" stroke="#fff" stroke-width="2.05" stroke-linejoin="round" stroke-linecap="round"/>
+        <path d="M12 20.5v-11" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/>
+      </svg>
+    </div>
+    <div class="splname">Crop Memo Pro</div>
+    <div class="splsub">종자연구소 야장</div>
+  </div>
+  <div class="spldot"><i></i><i></i><i></i></div>
+</div>
 <script>
-/* 이 번 실행에서 쓸 로그인 배경을 **한 번만** 고른다.
-   앱 자체의 시작 화면은 두지 않는다 — 홈 화면에 추가해 쓰면 크롬이 manifest 로 시작 화면을
-   이미 띄우므로(아이콘 + background_color), 우리 것까지 겹치면 두 번 뜬다. */
+/* 이 번 실행에서 쓸 그림을 **한 번만** 고른다 — 여는 화면과 로그인 화면이 같은 그림을 쓴다. */
 (function () {
   var L = [{ t: 'img', s: 'login/seed.jpg' }, { t: 'vid', s: 'login/veg.mp4', p: 'login/veg.jpg' }];
-  window.CM_BG = L[Math.floor(Math.random() * L.length)];
+  var b = L[Math.floor(Math.random() * L.length)];
+  window.CM_BG = b;
+  var el = document.getElementById('splashBg');
+  if (el) el.innerHTML = (b.t === 'vid')
+    ? '<video src="' + b.s + '" poster="' + b.p + '" autoplay muted loop playsinline preload="auto"></video>'
+    : '<img src="' + b.s + '" alt="">';
+  // 앱이 시작되지 못해 아무도 안 치울 때를 대비한 안전장치 — 여는 화면이 오류를 가리면 안 된다
+  setTimeout(function () {
+    var e = document.getElementById('splash');
+    if (e && e.parentNode) e.parentNode.removeChild(e);
+  }, 15000);
 })();
 </script>
 
