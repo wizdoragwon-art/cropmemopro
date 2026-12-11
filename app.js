@@ -5,7 +5,7 @@
 
   // ===== 버전 =====
   // 앱을 업데이트할 때 이 날짜만 바꾸면 홈 화면의 버전정보가 갱신됩니다. (형식: 연.월.일 — 26.8.8 = 2026년 8월 8일)
-  var APP_VERSION = '26.12.10 15:08';
+  var APP_VERSION = '26.12.11 20:32';
 
   /* ===== 화면 색 — 자동(휴대폰 설정) · 밝게 · 어둡게 ===== */
   var THEME_KEY = 'cmTheme';
@@ -1597,7 +1597,8 @@
         // 사진이 많은 과제에서 화면이 멈춘 것처럼 보이지 않게 가끔 숨을 돌린다
         nHeavy++;
         bkAbortCheck();                                // 사진 한 장마다 본다
-        if ((nHeavy % 10) === 0) { bkSetWhat('사진 담는 중 · ' + (j + 1) + ' / ' + imgs.length + '장'); await bkYield(); }
+        if ((nHeavy % 10) === 0) bkSetWhat('사진 담는 중 · ' + (j + 1) + ' / ' + imgs.length + '장');
+        await bkBreathe();
       }
       if (sink) {                                   // 폴더 저장 — 과제 하나를 다 쓰고 메모리를 비운다
         files.forEach(function (f) { bytes += (f.data ? f.data.length : 0); });
@@ -1696,8 +1697,8 @@
           bkAbortCheck();                              // 파일마다 본다 — 중단을 누르면 바로 멈춘다
           var f = files[i], d, nm;
           // 건너뛰는 파일은 할 일이 없으니 폴더를 찾거나 숨 돌릴 것도 없다
-          if (f.skip) { skipped++; if ((skipped % 60) === 0) await bkYield(); continue; }
-          if ((written % 12) === 0) await bkYield();   // 화면이 숨 쉴 틈
+          if (f.skip) { skipped++; await bkBreathe(); continue; }
+          await bkBreathe();                           // 화면이 숨 쉴 틈 (개수가 아니라 시간으로 센다)
           if (flat) { d = root; nm = flatBackupName(f.name); }
           else {
             var k = f.name.lastIndexOf('/');
@@ -1713,7 +1714,7 @@
           bkAbortCheck();                              // 한 파일을 쓰고 난 직후에도 본다
           bkWork(f.wCost || 0);
           f.data = null;                               // 쓴 자료는 바로 놓아준다
-          if ((written % 3) === 0) { bkSetWhat((flat ? '폴더에 파일 저장 중 · ' : '폴더에 저장 중 · ') + written + '개'); await bkYield(); }
+          if ((written % 3) === 0) bkSetWhat((flat ? '폴더에 파일 저장 중 · ' : '폴더에 저장 중 · ') + written + '개');
           if (onStep && !BKP && (written % 3 === 0)) onStep((flat ? '폴더에 파일 저장 중 ' : '폴더에 저장 중 ') + written + '개', 0.9);
         }
       }
@@ -1999,7 +2000,19 @@
     var m = $('bkMsg'); if (m) m.textContent = msg;
     var b = $('bkBar'); if (b) b.style.width = Math.round(Math.max(0.04, Math.min(1, frac || 0)) * 100) + '%';
   }
-  function bkYield() { return new Promise(function (r) { setTimeout(r, 16); }); }
+  function bkYield(ms) { return new Promise(function (r) { setTimeout(r, ms == null ? 16 : ms); }); }
+  /* 바쁜 고리 안에서 숨 돌리기 — **개수가 아니라 시간**으로 센다.
+     파일 3개마다 16ms 씩 쉬면 사진 300장 백업에서 1.6초가 그냥 날아간다(26.12.10 에 그렇게 느려졌다).
+     마지막으로 쉰 지 120ms 가 넘었을 때만, 그것도 아주 짧게 쉰다 —
+     중단 탭은 늦어도 120ms 안에 받으면서 백업은 느려지지 않는다.
+     쉴 때가 아니면 null 을 돌려주므로 `await bkBreathe()` 는 그냥 지나간다. */
+  var _bkBreath = 0;
+  function bkBreathe() {
+    var now = Date.now();
+    if (now - _bkBreath < 120) return null;
+    _bkBreath = now;
+    return bkYield(0);
+  }
 
   // 기기 백업 — 팝업 없이 바로 진행
   //   폴더 선택 저장 → (하위 폴더 못 만들면) 고른 폴더에 개별 파일 → (그것도 안 되면) ZIP
@@ -2048,7 +2061,7 @@
       }
     }
     if (quiet && !dir && !window.CM_NATIVE) return;       // 조용히 할 수 없으면 아무것도 하지 않는다
-    S.bkAbort = false;
+    S.bkAbort = false; _bkBreath = 0;
     if (!quiet) { backupProgress('자료를 모으는 중…'); await bkYield(); }
     else BKP = null;                                     // 조용한 백업은 진행 화면이 없다
     var b = null;

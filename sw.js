@@ -1,6 +1,6 @@
 // Crop Memo Pro — service worker (network-first shell, offline fallback)
 // app.js 의 APP_VERSION 과 같은 값으로 맞춰 두면, 업데이트할 때 예전 캐시가 자동으로 정리됩니다
-const CACHE = 'cropmemo-26.12.10-1508';
+const CACHE = 'cropmemo-26.12.11-2032';
 const SHELL = [
   './', './index.html', './app.js', './icons.js', './styles.css', './native-bridge.js',
   './manifest.webmanifest',
@@ -44,6 +44,16 @@ function networkFirst(req) {
     .then((res) => putCache(req, res))
     .catch(() => fetch(req).then((res) => putCache(req, res)).catch(() => caches.match(req)));
 }
+/* 앱 자원(html/js/css/json)과 화면 이동 — **캐시 먼저**.
+   예전에는 '네트워크 먼저' 였다. 그래서 신호가 약한 밭에서는 열 때마다 네트워크를 기다렸고
+   (한 요청이 3초 늦으면 여는 데 3초), 그만큼 자료 요금도 매번 들었다.
+   새 버전은 서비스워커가 스스로 바뀌며 적용한다 —
+     sw.js 가 바뀜 → install 이 SHELL 을 새로 받아 둠 → activate 가 옛 캐시를 지움
+     → controllerchange → index.html 이 화면을 한 번 새로고침.
+   그러니 **여는 길목에서 네트워크를 기다릴 까닭이 없다.** 캐시에 없을 때만 네트워크로 간다. */
+function shellFirst(req) {
+  return caches.match(req).then((cached) => cached || networkFirst(req));
+}
 function cacheFirst(req) {
   return caches.match(req).then((cached) => {
     const net = fetch(req).then((res) => putCache(req, res)).catch(() => cached);
@@ -64,6 +74,6 @@ self.addEventListener('fetch', (e) => {
     e.respondWith(cacheFirst(req));
     return;
   }
-  // app shell (html/js/css/json) + navigations: network-first so new deploys apply immediately; cache is offline fallback
-  e.respondWith(networkFirst(req));
+  // 앱 자원 + 화면 이동 — 캐시 먼저(위 shellFirst 설명). 새 버전은 서비스워커가 바뀌며 적용한다.
+  e.respondWith(shellFirst(req));
 });
