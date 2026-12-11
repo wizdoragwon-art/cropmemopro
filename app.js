@@ -5,7 +5,7 @@
 
   // ===== 버전 =====
   // 앱을 업데이트할 때 이 날짜만 바꾸면 홈 화면의 버전정보가 갱신됩니다. (형식: 연.월.일 — 26.8.8 = 2026년 8월 8일)
-  var APP_VERSION = '26.12.11 21:28';
+  var APP_VERSION = '26.12.11 21:42';
 
   /* ===== 화면 색 — 자동(휴대폰 설정) · 밝게 · 어둡게 ===== */
   var THEME_KEY = 'cmTheme';
@@ -7500,8 +7500,25 @@
                    '<span style="font-size:11.5px">끝나고 나면 앱이 훨씬 빨리 열립니다.</span>') +
       '</div></div>';
   }
+  /* index.html 과 app.js 가 서로 다른 판이면 — 캐시가 섞인 것이다 — 스스로 고친다.
+     caches.match() 가 '모든 캐시' 를 뒤지는 바람에 옛 index.html 과 새 app.js 가 섞여
+     화면이 깨진 적이 있다(26.12.11). 그 길은 막았지만, **이미 섞여 버린 기기**는
+     스스로 빠져나올 수 없으므로 이 확인이 필요하다.
+     · 오프라인이면 건드리지 않는다 — 캐시를 지우면 앱이 아예 안 열린다.
+     · 한 번만 고친다(sessionStorage) — 끝없이 새로고침되지 않도록. */
+  async function fixMixedBuild() {
+    var m = document.querySelector('meta[name="cm-build"]');
+    var html = m ? (m.getAttribute('content') || '') : '';
+    if (!html || html === APP_VERSION) return false;
+    if (!navigator.onLine) return false;
+    try { if (sessionStorage.getItem('cmFix') === '1') return false; sessionStorage.setItem('cmFix', '1'); } catch (e) {}
+    try { var ks = await caches.keys(); await Promise.all(ks.map(function (k) { return caches.delete(k); })); } catch (e) {}
+    location.reload();
+    return true;
+  }
   async function boot() {
     try {
+      if (await fixMixedBuild()) return;
       DB = await idb(bootBusy);
       wireDB();
       ensurePersist();                     // 기다리지 않는다 — 앱 여는 속도에 영향 없음

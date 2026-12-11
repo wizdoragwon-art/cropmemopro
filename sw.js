@@ -1,6 +1,6 @@
 // Crop Memo Pro — service worker (network-first shell, offline fallback)
 // app.js 의 APP_VERSION 과 같은 값으로 맞춰 두면, 업데이트할 때 예전 캐시가 자동으로 정리됩니다
-const CACHE = 'cropmemo-26.12.11-2128';
+const CACHE = 'cropmemo-26.12.11-2142';
 const SHELL = [
   './', './index.html', './app.js', './icons.js', './styles.css', './native-bridge.js',
   './manifest.webmanifest',
@@ -39,10 +39,15 @@ function putCache(req, res) {
   }
   return res;
 }
+/* 캐시를 찾을 때는 **반드시 지금 판(CACHE) 안에서만** 찾는다.
+   caches.match(req) 는 origin 의 **모든 캐시**를 만든 순서대로 뒤져, 옛 캐시가 조금이라도 남아 있으면
+   거기 있는 **옛 파일**을 돌려준다. 그래서 옛 index.html 과 새 app.js 가 섞여 화면이 깨졌다(26.12.11).
+   caches.match(...) 를 다시 쓰지 말 것. */
+function hit(req) { return caches.open(CACHE).then((c) => c.match(req)); }
 function networkFirst(req) {
   return fetchFresh(req)
     .then((res) => putCache(req, res))
-    .catch(() => fetch(req).then((res) => putCache(req, res)).catch(() => caches.match(req)));
+    .catch(() => fetch(req).then((res) => putCache(req, res)).catch(() => hit(req)));
 }
 /* 앱 자원(html/js/css/json)과 화면 이동 — **캐시 먼저**.
    예전에는 '네트워크 먼저' 였다. 그래서 신호가 약한 밭에서는 열 때마다 네트워크를 기다렸고
@@ -52,10 +57,10 @@ function networkFirst(req) {
      → controllerchange → index.html 이 화면을 한 번 새로고침.
    그러니 **여는 길목에서 네트워크를 기다릴 까닭이 없다.** 캐시에 없을 때만 네트워크로 간다. */
 function shellFirst(req) {
-  return caches.match(req).then((cached) => cached || networkFirst(req));
+  return hit(req).then((cached) => cached || networkFirst(req));
 }
 function cacheFirst(req) {
-  return caches.match(req).then((cached) => {
+  return hit(req).then((cached) => {
     const net = fetch(req).then((res) => putCache(req, res)).catch(() => cached);
     return cached || net;
   });
