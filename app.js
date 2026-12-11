@@ -5,7 +5,7 @@
 
   // ===== 버전 =====
   // 앱을 업데이트할 때 이 날짜만 바꾸면 홈 화면의 버전정보가 갱신됩니다. (형식: 연.월.일 — 26.8.8 = 2026년 8월 8일)
-  var APP_VERSION = '26.12.11 20:32';
+  var APP_VERSION = '26.12.11 21:28';
 
   /* ===== 화면 색 — 자동(휴대폰 설정) · 밝게 · 어둡게 ===== */
   var THEME_KEY = 'cmTheme';
@@ -2608,6 +2608,17 @@
     }
   }
   function ico(name, color, size) { return '<i class="ti ti-' + name + '" style="font-size:' + (size || 16) + 'px;color:' + color + '"></i>'; }
+  /* 브랜드 표식 — **설치된 앱 아이콘(icons/*.png)과 같은 그림**이다.
+     머리글·로그인 화면처럼 '이 앱이 무엇인지' 를 보여 주는 자리에만 쓴다.
+     앱 안의 다른 새싹 아이콘(seeding — 개체 순번·품종명 옆)은 뜻이 달라 그대로 둔다.
+     그림을 바꾸면 icons/ 의 PNG 5개도 같이 다시 뽑아야 한다(/root/work/iconbuild/gen.html). */
+  function brandMark(size, color) {
+    var c = color || '#fff';
+    return '<svg width="' + (size || 23) + '" height="' + (size || 23) + '" viewBox="0 0 24 24" fill="none" style="display:block">' +
+      '<path d="M12 10a6 6 0 0 0 -6 -6h-3v2a6 6 0 0 0 6 6h3z" fill="' + c + '"/>' +
+      '<path d="M12 14a6 6 0 0 1 6 -6h3v1a6 6 0 0 1 -6 6h-3" stroke="' + c + '" stroke-width="2.05" stroke-linejoin="round" stroke-linecap="round"/>' +
+      '<path d="M12 20.5v-11" stroke="' + c + '" stroke-width="2.2" stroke-linecap="round"/></svg>';
+  }
   function tm(ts) { var d = new Date(ts); return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); }
   function bkWhen(ts) { var d = new Date(ts); return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + tm(ts); }
   function sameDay(a, b) {
@@ -2635,7 +2646,7 @@
   }
 
   function homeEmptyHTML() {
-    return '<div style="display:flex;align-items:center;gap:11px;padding:16px 16px 10px"><div style="width:40px;height:40px;border-radius:11px;background:var(--green);display:flex;align-items:center;justify-content:center;flex:0 0 auto">' + ico('plant-2', 'var(--on-green)', 23) + '</div><div style="flex:1"><div style="font-size:18px;font-weight:700">Crop Memo Pro</div><div style="font-size:11px;color:var(--text-muted)">종자연구소 야장 · 버전정보 ' + APP_VERSION + '</div></div><button class="btn" id="heGear" style="width:38px;height:38px;display:flex;align-items:center;justify-content:center;border-radius:10px">' + ico('settings', 'var(--text-secondary)', 20) + '</button></div>' +
+    return '<div style="display:flex;align-items:center;gap:11px;padding:16px 16px 10px"><div style="width:40px;height:40px;border-radius:11px;background:var(--brand);display:flex;align-items:center;justify-content:center;flex:0 0 auto">' + brandMark(23) + '</div><div style="flex:1"><div style="font-size:18px;font-weight:700">Crop Memo Pro</div><div style="font-size:11px;color:var(--text-muted)">종자연구소 야장 · 버전정보 ' + APP_VERSION + '</div></div><button class="btn" id="heGear" style="width:38px;height:38px;display:flex;align-items:center;justify-content:center;border-radius:10px">' + ico('settings', 'var(--text-secondary)', 20) + '</button></div>' +
       '<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:40px 24px;text-align:center;color:var(--text-muted)">' + ico('clipboard-list', 'var(--border-strong)', 48) + '<div style="font-size:14px;margin-top:14px">아직 과제가 없습니다</div><button class="btn primary" id="heNew" style="height:48px;padding:0 22px;font-size:15px;margin-top:18px;display:inline-flex;align-items:center;gap:6px">' + ico('plus', 'var(--on-green)', 18) + ' 새 과제 만들기</button>' +
       '<button class="btn" id="heLoad" style="height:46px;padding:0 20px;font-size:14px;margin-top:10px;display:inline-flex;align-items:center;gap:6px">' + ico('database-import', 'var(--text-primary)', 17) + ' 백업에서 불러오기</button></div>';
   }
@@ -3246,7 +3257,7 @@
     var pr = projProgress();
     v.innerHTML =
       '<div style="display:flex;align-items:center;gap:11px;padding:16px 16px 10px">' +
-        '<div style="width:40px;height:40px;border-radius:11px;background:var(--green);display:flex;align-items:center;justify-content:center;flex:0 0 auto">' + ico('plant-2', 'var(--on-green)', 23) + '</div>' +
+        '<div style="width:40px;height:40px;border-radius:11px;background:var(--brand);display:flex;align-items:center;justify-content:center;flex:0 0 auto">' + brandMark(23) + '</div>' +
         '<div style="flex:1"><div style="font-size:18px;font-weight:700">Crop Memo Pro</div><div style="font-size:11px;color:var(--text-muted)">종자연구소 야장 · 버전정보 ' + APP_VERSION + '</div></div>' +
         '<button class="btn" id="hGear" style="width:38px;height:38px;display:flex;align-items:center;justify-content:center;border-radius:10px">' + ico('settings', 'var(--text-secondary)', 20) + '</button>' +
       '</div>' +
@@ -7251,7 +7262,7 @@
     var v = $('view-signup'), u = S.user || {};
     v.innerHTML =
       '<div class="lgfull">' + loginBgHtml() + '<div class="lgveil"></div>' +
-        '<div class="lgbrand">' + ico('plant-2', '#fff', 22) + ' Crop Memo Pro</div>' +
+        '<div class="lgbrand">' + brandMark(22) + ' Crop Memo Pro</div>' +
         '<div class="lgwrap">' +
           '<div class="lgcard">' +
             '<div class="lgtitle">사용자 등록</div>' +
