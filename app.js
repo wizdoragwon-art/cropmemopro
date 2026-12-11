@@ -5,7 +5,7 @@
 
   // ===== 버전 =====
   // 앱을 업데이트할 때 이 날짜만 바꾸면 홈 화면의 버전정보가 갱신됩니다. (형식: 연.월.일 — 26.8.8 = 2026년 8월 8일)
-  var APP_VERSION = '26.12.3 11:41';
+  var APP_VERSION = '26.12.10 15:08';
 
   /* ===== 화면 색 — 자동(휴대폰 설정) · 밝게 · 어둡게 ===== */
   var THEME_KEY = 'cmTheme';
@@ -283,6 +283,7 @@
   function $(id) { return document.getElementById(id); }
   function toast(msg) { var t = $('toast'); t.textContent = msg; t.className = 'toast show'; clearTimeout(t._t); t._t = setTimeout(function () { t.classList.remove('show'); }, 1600); }
   // 토스트에 누를 수 있는 단추를 하나 단다 (되돌리기용)
+  // 단추가 달린 토스트 — 지금은 쓰는 곳이 없다(되돌리기가 머리줄 단추로 옮겨감, 26.12.10). 쓸 일이 생기면 그대로 쓴다.
   function toastAct(msg, label, fn, ms) {
     var t = $('toast');
     t.innerHTML = '<span>' + esc(msg) + '</span><button class="tbtn" id="tAct">' + esc(label) + '</button>';
@@ -567,6 +568,16 @@
     if (S.undo.length > UNDO_MAX) S.undo.shift();
   }
   function obsDelete(k) { return txWrite('obs', function (st) { st.delete(k); }).then(function (r) { return r.ok; }); }
+  /* 되돌리기 단추 — 조사 화면 머리줄, 필드맵 왼쪽.
+     예전에는 값을 덮어쓸 때만 토스트에 같이 떴는데, 1.6초면 사라져 손을 뻗기도 전에 없어졌다.
+     이제 **늘 그 자리에** 있고 남은 횟수를 같이 보여 준다. 칸을 누를 때마다 도는 자리이므로
+     화면을 다시 그리지 않고 글자 두 개만 고친다(규칙 5). */
+  function paintUndo() {
+    var b = $('cUndo'); if (!b) return;
+    var n = (S.undo || []).length;
+    b.style.opacity = n ? '' : '.42';
+    var e = $('cUndoN'); if (e) e.textContent = n ? ' ' + n : '';
+  }
   async function undoLast() {
     var u = (S.undo || []).pop();
     if (!u) { toast('되돌릴 것이 없습니다'); return; }
@@ -582,6 +593,7 @@
     if (!ok) { toast('되돌리지 못했습니다'); return; }
     await updatePending(true);
     if (S.view === 'collect') renderCollect(); else if (S.view === 'analysis') renderAnalysis();
+    paintUndo();
     toast('되돌림 · ' + u.info);
   }
   async function setVal(tid, value) {
@@ -605,8 +617,10 @@
     if (String(prev == null ? '' : prev) !== String(value == null ? '' : value)) {
       var nm = (t && t.name) || '값';
       pushUndo(k, prev, l.label + ' 개체 ' + S.indiv + ' · ' + nm);
+      paintUndo();
       // 값을 덮어쓴 경우에만 알린다 — 빈 칸을 처음 채울 때는 잃을 것이 없어 조용히 넘어간다
-      if (prev != null && prev !== '') toastAct(nm + ' ' + prev + ' → ' + value, '되돌리기', undoLast, 2800);
+      // (되돌리기는 머리줄 단추로 옮겼다 — 토스트는 무엇이 바뀌었는지만 알린다)
+      if (prev != null && prev !== '') toast(nm + ' ' + prev + ' → ' + value);
     }
     return true;
   }
@@ -1507,6 +1521,7 @@
     if (pre) Object.keys(pre).forEach(function (k) { preBytes += pre[k]; });
     if (BKP) { bkTotals(nPh, baseSheet, ps.length, baseCost + nPh * W_FILE, 0); bkSetWhat('', '조사값·사진 목록 읽는 중'); }
     var phIdx = await photoIndexByGen(function (seen, sum) {
+      if (S.bkAbort) return false;                     // 중단 — 읽기를 그 자리에서 끊는다
       if (!BKP || !nPh) return;
       var est = sum / seen * nPh;                                   // 아직 다 못 읽었으니 어림한다
       var skipR = est > 0 ? Math.min(1, preBytes / est) : 0;
@@ -1514,6 +1529,7 @@
       BKP.cost = W_READ * sum;
       bkSetWhat(seen + ' / ' + nPh + '장');
     });
+    bkAbortCheck();                                    // 읽다가 끊겼으면 여기서 멈춘다
     /* 막대가 고르게 움직이도록 **만들기 전에 전체 개수를 센다.**
        사진 수는 phIdx 로 바로 알 수 있고, 야장은 과제마다 라벨목록 1개 +
        조사값이 있으면 CSV·엑셀 2개가 더 생긴다. */
@@ -1559,6 +1575,7 @@
       // 사진은 **읽을 때마다** 세어 준다 — 한 과제의 사진을 다 읽을 때까지 막대가 멈춰 있지 않도록
       var nRead = 0;
       var imgs = await collectProjImages(p, allObs, phIdx, skipSet, function (e0) {
+        bkAbortCheck();                                // 읽는 동안에도 중단이 바로 먹는다
         if (e0.skip) { bkCount(true, 1, true); bkWork(W_SKIP); }
         else bkWork(W_LOAD * (W_FILE + e0.bytes));
         if ((++nRead % 10) === 0) { bkSetWhat('사진 읽는 중 · ' + nRead + '장'); }
@@ -1579,7 +1596,8 @@
         imgs[j].url = null;   // 데이터URL 원본은 바로 놓아준다(메모리 절약)
         // 사진이 많은 과제에서 화면이 멈춘 것처럼 보이지 않게 가끔 숨을 돌린다
         nHeavy++;
-        if ((nHeavy % 10) === 0) { bkSetWhat('사진 담는 중 · ' + (j + 1) + ' / ' + imgs.length + '장'); bkAbortCheck(); await bkYield(); }
+        bkAbortCheck();                                // 사진 한 장마다 본다
+        if ((nHeavy % 10) === 0) { bkSetWhat('사진 담는 중 · ' + (j + 1) + ' / ' + imgs.length + '장'); await bkYield(); }
       }
       if (sink) {                                   // 폴더 저장 — 과제 하나를 다 쓰고 메모리를 비운다
         files.forEach(function (f) { bytes += (f.data ? f.data.length : 0); });
@@ -1638,8 +1656,13 @@
       return true;
     } catch (e) { return false; }
   }
-  async function getBackupDir(forcePick) {
+  /* pick 을 주면 **이미 띄워 둔 폴더 선택창**의 결과를 쓴다.
+     브라우저는 폴더 선택창을 '사용자가 방금 누른 결과' 로만 열어 준다. 여기서 kvGet 같은 것을
+     먼저 기다리면 그 자격이 풀려 NotAllowedError 로 거절당했다 — 눌러도 아무 일이 없어 보인 까닭이다.
+     그래서 누른 자리(startBackup)에서 먼저 열고, 그 약속만 여기로 넘긴다. */
+  async function getBackupDir(forcePick, pick) {
     var h = null;
+    if (pick) { h = await pick; try { await kvSet('backupDir', h); } catch (e) {} S._bkDirReady = true; return h; }
     if (!forcePick) { try { h = await kvGet('backupDir'); } catch (e) { h = null; } }
     if (h && (await dirPerm(h, true)) !== 'granted') h = null;
     if (h && !(await dirAlive(h))) { h = null; try { await kvSet('backupDir', null); } catch (e) {} }   // 지워진 폴더 → 다시 고르게 한다
@@ -1670,9 +1693,10 @@
       written: function () { return written; },
       write: async function (files, onStep) {
         for (var i = 0; i < files.length; i++) {
+          bkAbortCheck();                              // 파일마다 본다 — 중단을 누르면 바로 멈춘다
           var f = files[i], d, nm;
           // 건너뛰는 파일은 할 일이 없으니 폴더를 찾거나 숨 돌릴 것도 없다
-          if (f.skip) { skipped++; if ((skipped % 60) === 0) { bkAbortCheck(); await bkYield(); } continue; }
+          if (f.skip) { skipped++; if ((skipped % 60) === 0) await bkYield(); continue; }
           if ((written % 12) === 0) await bkYield();   // 화면이 숨 쉴 틈
           if (flat) { d = root; nm = flatBackupName(f.name); }
           else {
@@ -1686,9 +1710,10 @@
           var w = await fh.createWritable();
           await w.write(f.data); await w.close();
           written++;
+          bkAbortCheck();                              // 한 파일을 쓰고 난 직후에도 본다
           bkWork(f.wCost || 0);
           f.data = null;                               // 쓴 자료는 바로 놓아준다
-          if ((written % 3) === 0) { bkSetWhat((flat ? '폴더에 파일 저장 중 · ' : '폴더에 저장 중 · ') + written + '개'); bkAbortCheck(); }
+          if ((written % 3) === 0) { bkSetWhat((flat ? '폴더에 파일 저장 중 · ' : '폴더에 저장 중 · ') + written + '개'); await bkYield(); }
           if (onStep && !BKP && (written % 3 === 0)) onStep((flat ? '폴더에 파일 저장 중 ' : '폴더에 저장 중 ') + written + '개', 0.9);
         }
       }
@@ -1898,10 +1923,12 @@
     );
     tipStart();
     o.classList.add('bkfull-ovl');
-    if ($('bkStop')) $('bkStop').onclick = async function () {
-      if (!(await askConfirm('백업을 중단할까요?\n지금까지 저장된 파일은 그대로 남습니다.', { title: '백업 중단', ok: '중단', danger: true }))) { backupReopen(); return; }
+    /* 중단은 **묻지 않고 바로** 멈춘다. 예전에는 확인 팝업을 한 번 더 거쳐야 했고,
+       그동안에도 저장이 계속돼 '눌러도 안 멈춘다' 고 느껴졌다. 지금까지 저장된 파일은 그대로 남으므로
+       되돌릴 수 없는 일이 아니다. */
+    if ($('bkStop')) $('bkStop').onclick = function () {
       S.bkAbort = true;
-      backupReopen();
+      this.disabled = true; this.textContent = '중단하는 중…';
       bkSetWhat('중단하는 중…');
     };
     bkTick();
@@ -1980,7 +2007,14 @@
   function startBackup(quiet) {
     cleanFolders();
     if (!projects().length) { if (!quiet) toast('백업할 과제가 없습니다'); return Promise.resolve(); }
-    return runBackup(fsaSupported(), quiet);
+    /* 아직 저장 폴더를 안 정했으면 **누른 그 자리에서 바로** 선택창을 연다.
+       무엇이든 기다린 뒤에 열면 브라우저가 거절한다(위 getBackupDir 설명). */
+    var pick = null;
+    if (!quiet && fsaSupported() && !S._bkDirReady) {
+      try { pick = window.showDirectoryPicker({ id: 'cmpro-backup', mode: 'readwrite', startIn: 'downloads' }); }
+      catch (e) { pick = null; }
+    }
+    return runBackup(fsaSupported(), quiet, pick);
   }
   // 저장할 폴더를 이미 정해 두었는지 (정해 두었을 때만 자동 백업이 조용히 된다)
   async function checkBackupDir() {
@@ -1991,13 +2025,16 @@
       S._bkDirReady = !!(h && await dirAlive(h));
     } catch (e) { S._bkDirReady = false; }
   }
-  async function runBackup(toDir, quiet) {
+  async function runBackup(toDir, quiet, pick) {
     var dir = null, flat = false;
     if (toDir) {
-      try { dir = await getBackupDir(false); }
+      try { dir = await getBackupDir(false, pick); }
       catch (e) {
-        if (e && (e.name === 'AbortError' || e.name === 'NotAllowedError')) { if (!quiet) toast('폴더 선택이 취소되었습니다'); return; }
-        dir = null;   // 이 기기에서 폴더 선택을 못 쓰면 ZIP으로
+        // 사용자가 스스로 닫았을 때만 멈춘다. 그 밖의 오류(권한·기기 미지원)는 ZIP 으로 이어 간다 —
+        // 예전에는 여기서 그냥 돌아가 버려 '눌러도 아무 일이 없는' 것처럼 보였다.
+        if (e && e.name === 'AbortError') { if (!quiet) toast('폴더 선택을 취소했습니다'); return; }
+        dir = null;
+        if (!quiet) { toast('폴더에 저장할 수 없어 ZIP 파일로 저장합니다'); await bkYield(); }
       }
       // 하위 폴더를 만들 수 없는 기기(안드로이드 등)면 고른 폴더에 파일을 하나씩 나란히 저장한다
       if (dir) {
@@ -3359,7 +3396,10 @@
         '<div style="flex:1;min-width:0"><div style="font-size:16px;font-weight:600">야장 수집</div>' +
           '<div style="font-size:11px;color:var(--text-muted);margin-top:2px">' + esc(g.projName) + ' · ' + esc(g.label) + '</div></div>' +
         '<div style="flex:0 0 auto;display:flex;flex-direction:column;align-items:flex-end;gap:3px">' +
+          '<div style="display:flex;gap:6px">' +
+          '<button class="btn" id="cUndo" style="padding:5px 9px;font-size:12px;display:flex;align-items:center;gap:4px">' + ico('arrow-back-up', 'var(--text-primary)', 15) + ' 되돌리기<b id="cUndoN" style="font-weight:600;color:var(--green-d)"></b></button>' +
           '<button class="btn" id="cMap" style="padding:5px 10px;font-size:12px;display:flex;align-items:center;gap:4px">' + ico('map-2', 'var(--text-primary)', 15) + ' 필드맵</button>' +
+          '</div>' +
           '<span style="font-size:10px;color:var(--text-success)">' + ico('device-floppy', 'var(--text-success)', 12) + ' ' + (S.lastSaved ? tm(S.lastSaved) + ' 저장' : '자동저장') + '</span>' +
         '</div>' +
       '</div>' +
@@ -3396,6 +3436,8 @@
     $('cNum').textContent = '개체 ' + S.indiv + '/' + total();
     $('cBack').onclick = function () { go('home'); };
     $('cMap').onclick = function () { S.showMap = !S.showMap; renderCollect(); };
+    $('cUndo').onclick = function () { undoLast(); };
+    paintUndo();
     $('cPrev').onclick = function () { moveLine(-1); };
     $('cNext').onclick = function () { moveLine(1); };
     $('qPhoto').onclick = function () { openPhotos(); };
@@ -5889,7 +5931,7 @@
         if (c) {
           var v = c.value, bb = dataURLBytes(v.anno || v.orig);
           seen++; sum += bb;
-          if (onStep && (seen % 25) === 0) onStep(seen, sum);
+          if (onStep && (seen % 25) === 0 && onStep(seen, sum) === false) { res(idx); return; }
           (idx[v.genId] = idx[v.genId] || []).push({
             id: v.id, genId: v.genId, lineId: v.lineId, indiv: v.indiv,
             traitId: v.traitId, traitName: v.traitName, date: v.date,
@@ -7420,7 +7462,6 @@
   /* 색인을 만드는 동안(버전 3으로 올라가는 첫 실행) 빈 화면으로 멈춘 것처럼 보이지 않게 한다.
      조사값 28만 건에서 약 27초 걸렸다 — 한 번만 든다. */
   function bootBusy(kind) {
-    hideSplash(true);                      // 정리 중 안내가 가려지면 안 된다
     var v = document.getElementById('view-home'); if (!v) return;
     S._bootBusy = 1; v.classList.add('on');
     var blocked = (kind === 'blocked');
@@ -7435,28 +7476,6 @@
                    '<span style="font-size:11.5px">끝나고 나면 앱이 훨씬 빨리 열립니다.</span>') +
       '</div></div>';
   }
-  /* 시작 화면(index.html 의 #splash) 닫기.
-     · 너무 빨리 사라지면 깜빡인 것처럼 보이므로 **최소 1초**는 보여 준다.
-     · 저장 구조 정리(bootBusy)·오류 화면은 바로 치운다 — 가려져 있으면 안 되기 때문.
-     · 손으로 눌러도 바로 닫힌다. */
-  var SPL_MIN = 1000;
-  function hideSplash(now) {
-    var el = document.getElementById('splash');
-    if (!el || el._gone) return;
-    el._gone = 1;
-    var wait = now ? 0 : Math.max(0, SPL_MIN - (Date.now() - (window.__cmT0 || Date.now())));
-    setTimeout(function () {
-      el.classList.add('out');
-      setTimeout(function () {
-        try { var vd = el.querySelector('video'); if (vd) { vd.pause(); vd.removeAttribute('src'); vd.load(); } } catch (e) {}
-        if (el.parentNode) el.parentNode.removeChild(el);
-      }, 400);
-    }, wait);
-  }
-  (function () {
-    var el = document.getElementById('splash');
-    if (el) el.addEventListener('click', function () { hideSplash(true); });
-  })();
   async function boot() {
     try {
       DB = await idb(bootBusy);
@@ -7510,7 +7529,6 @@
       if (!(await kvGet('guideSeen'))) setTimeout(openGuide, 450);
       else if (!S.user || !S.user.email) go('signup');
       else guardUser();
-      hideSplash();                        // 여기까지 오면 홈이 다 그려져 있다
       if (navigator.onLine && S.settings.syncOn !== false && S.settings.syncUrl) trySync(true);
       // 하루 한 번 자동 백업 — 조용히 할 수 있을 때만 (폴더를 정해 두었거나 안드로이드 앱)
       checkBackupDir().then(function () {
@@ -7520,7 +7538,6 @@
     } catch (err) { showBootError(err); }
   }
   function showBootError(err) {
-    hideSplash(true);
     var v = document.getElementById('view-home'); if (!v) return;
     ['collect', 'export', 'settings', 'new', 'genedit', 'analysis', 'bulk', 'ocr', 'photo', 'draw', 'voice', 'write'].forEach(function (x) { var s = document.getElementById('view-' + x); if (s) s.classList.remove('on'); });
     v.classList.add('on');
