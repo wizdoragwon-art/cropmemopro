@@ -9,7 +9,7 @@ try{document.documentElement.setAttribute('data-theme',localStorage.getItem('cmT
 </script>
 <!-- 이 판 번호는 app.js 의 APP_VERSION 과 **반드시 같아야** 한다.
      다르면 캐시가 섞인 것이므로 app.js 가 스스로 캐시를 비우고 다시 받는다. -->
-<meta name="cm-build" content="26.12.11 22:05">
+<meta name="cm-build" content="26.12.12 09:37">
 <meta name="theme-color" content="#639922">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/favicon-32.png" sizes="32x32">
@@ -83,6 +83,7 @@ try{document.documentElement.setAttribute('data-theme',localStorage.getItem('cmT
 <script>
 /* 이 번 실행에서 쓸 그림을 **한 번만** 고른다 — 여는 화면과 로그인 화면이 같은 그림을 쓴다. */
 (function () {
+  window.__cmT0 = Date.now();          // 여는 화면을 '적어도 1초' 보여 주려고 시작 시각을 적어 둔다
   var L = [{ t: 'img', s: 'login/seed.jpg' }, { t: 'vid', s: 'login/veg.mp4', p: 'login/veg.jpg' }];
   var b = L[Math.floor(Math.random() * L.length)];
   window.CM_BG = b;
@@ -90,11 +91,30 @@ try{document.documentElement.setAttribute('data-theme',localStorage.getItem('cmT
   if (el) el.innerHTML = (b.t === 'vid')
     ? '<video src="' + b.s + '" poster="' + b.p + '" autoplay muted loop playsinline preload="auto"></video>'
     : '<img src="' + b.s + '" alt="">';
+  /* 여는 화면은 **여기 한 곳에서만** 여닫는다.
+     app.js 쪽에도 두었더니, 부팅이 먼저 끝나 '1초 뒤에 걷기' 를 예약해 버리는 바람에
+     손으로 눌러도 먹지 않았다. 조종은 CM_SPLASH() 하나로 모은다.
+       CM_SPLASH()      — 부팅이 끝났다. **열고 1초**는 채운 뒤 걷는다.
+       CM_SPLASH(true)  — 지금 당장 걷는다 (손으로 누름 · 정리 중 안내 · 오류 화면). */
+  var sp = document.getElementById('splash'), SPL_MIN = 1000, timer = null, gone = false;
+  function fade() {
+    if (!sp || gone) return;
+    gone = true;
+    sp.className = (sp.className + ' out').trim();
+    sp.style.opacity = '0'; sp.style.pointerEvents = 'none';
+    setTimeout(function () {
+      try { var v = sp.querySelector('video'); if (v) { v.pause(); v.removeAttribute('src'); v.load(); } } catch (e) {}
+      if (sp.parentNode) sp.parentNode.removeChild(sp);
+    }, 420);
+  }
+  window.CM_SPLASH = function (now) {
+    if (gone) return;
+    clearTimeout(timer);
+    timer = setTimeout(fade, now ? 0 : Math.max(0, SPL_MIN - (Date.now() - window.__cmT0)));
+  };
+  if (sp) sp.addEventListener('click', function () { window.CM_SPLASH(true); });
   // 앱이 시작되지 못해 아무도 안 치울 때를 대비한 안전장치 — 여는 화면이 오류를 가리면 안 된다
-  setTimeout(function () {
-    var e = document.getElementById('splash');
-    if (e && e.parentNode) e.parentNode.removeChild(e);
-  }, 15000);
+  setTimeout(function () { window.CM_SPLASH(true); }, 15000);
 })();
 </script>
 

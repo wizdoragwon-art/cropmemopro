@@ -5,7 +5,7 @@
 
   // ===== 버전 =====
   // 앱을 업데이트할 때 이 날짜만 바꾸면 홈 화면의 버전정보가 갱신됩니다. (형식: 연.월.일 — 26.8.8 = 2026년 8월 8일)
-  var APP_VERSION = '26.12.11 22:05';
+  var APP_VERSION = '26.12.12 09:37';
 
   /* ===== 화면 색 — 자동(휴대폰 설정) · 밝게 · 어둡게 ===== */
   var THEME_KEY = 'cmTheme';
@@ -7486,7 +7486,7 @@
   /* 색인을 만드는 동안(버전 3으로 올라가는 첫 실행) 빈 화면으로 멈춘 것처럼 보이지 않게 한다.
      조사값 28만 건에서 약 27초 걸렸다 — 한 번만 든다. */
   function bootBusy(kind) {
-    hideSplash();                          // 정리 중 안내가 가려지면 안 된다
+    hideSplash(true);                      // 정리 중 안내가 가려지면 안 된다
     var v = document.getElementById('view-home'); if (!v) return;
     S._bootBusy = 1; v.classList.add('on');
     var blocked = (kind === 'blocked');
@@ -7517,24 +7517,10 @@
     location.reload();
     return true;
   }
-  /* 앱 여는 화면 닫기 — **기다리게 하지 않는다.**
-     부팅이 끝나면 바로 치우고, 0.4초에 걸쳐 흐려진다. 자료가 많아 부팅이 길면 그동안
-     빈 화면 대신 그림이 떠 있고, 짧으면 스치듯 지나간다. 일부러 더 보여 주지 않는다.
-     (예전에는 '최소 1초' 를 두었다가 여는 속도가 늦어져 뺐다 — 다시 넣지 말 것.) */
-  function hideSplash() {
-    var el = document.getElementById('splash');
-    if (!el || el._gone) return;
-    el._gone = 1;
-    el.classList.add('out'); el.style.opacity = '0'; el.style.pointerEvents = 'none';
-    setTimeout(function () {
-      try { var vd = el.querySelector('video'); if (vd) { vd.pause(); vd.removeAttribute('src'); vd.load(); } } catch (e) {}
-      if (el.parentNode) el.parentNode.removeChild(el);
-    }, 420);
-  }
-  (function () {
-    var el = document.getElementById('splash');
-    if (el) el.addEventListener('click', hideSplash);      // 손으로 눌러도 바로 넘어간다
-  })();
+  /* 여는 화면 닫기 — 실제 여닫는 일은 index.html 의 CM_SPLASH() 가 한다(한 곳에 모아 둠).
+       hideSplash()      — 부팅이 끝났다. 열고 1초를 채운 뒤 걷힌다.
+       hideSplash(true)  — 지금 당장. 가려지면 안 되는 안내(정리 중·오류)에서 쓴다. */
+  function hideSplash(now) { try { if (window.CM_SPLASH) window.CM_SPLASH(now); } catch (e) {} }
   async function boot() {
     try {
       if (await fixMixedBuild()) return;
@@ -7599,7 +7585,7 @@
     } catch (err) { showBootError(err); }
   }
   function showBootError(err) {
-    hideSplash();
+    hideSplash(true);
     var v = document.getElementById('view-home'); if (!v) return;
     ['collect', 'export', 'settings', 'new', 'genedit', 'analysis', 'bulk', 'ocr', 'photo', 'draw', 'voice', 'write'].forEach(function (x) { var s = document.getElementById('view-' + x); if (s) s.classList.remove('on'); });
     v.classList.add('on');
