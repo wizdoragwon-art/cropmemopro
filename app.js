@@ -5,7 +5,7 @@
 
   // ===== 버전 =====
   // 앱을 업데이트할 때 이 날짜만 바꾸면 홈 화면의 버전정보가 갱신됩니다. (형식: 연.월.일 — 26.8.8 = 2026년 8월 8일)
-  var APP_VERSION = '26.12.12 09:37';
+  var APP_VERSION = '26.12.12 10:18';
 
   /* ===== 화면 색 — 자동(휴대폰 설정) · 밝게 · 어둡게 ===== */
   var THEME_KEY = 'cmTheme';
@@ -688,7 +688,8 @@
    */
   function pendBadge() {
     var b = document.querySelector('[data-pending]'); if (b) b.textContent = S.pending;
-    var sc = $('syncStat'); if (sc) renderSyncStat(sc);
+    // 홈의 동기화 띠는 뺐다(26.12.12). 설정 화면이 열려 있으면 거기 숫자만 고쳐 준다.
+    var pn = $('sPendN'); if (pn) pn.textContent = (S.pending > 0 ? '미전송 ' + S.pending + '건' : '모두 전송됨');
   }
   /* 미전송·백업대기 건수 — 색인으로 **키만** 뽑는다.
      예전에는 조사기록 전체를 읽어 세었다(28만 건에서 10초). 이제 미전송 키 목록만 받아
@@ -2584,6 +2585,7 @@
   }
 
   // ---------- HOME ----------
+  // 홈의 동기화 띠 — 26.12.12에 홈에서 뺐다(설정으로 옮김). 쓰는 곳이 없지만 되살릴 때를 위해 남겨 둔다.
   function renderSyncStat(el) {
     var online = navigator.onLine, on = S.settings.syncOn !== false;
     if (!on) { el.style.cssText = base('var(--surface-1)', 'var(--border-strong)'); el.innerHTML = ico('cloud-off', 'var(--text-muted)', 24) + txt('동기화 꺼짐', 'var(--text-secondary)', '기기에만 저장됩니다 · 미전송 ' + S.pending + '건') + sw(false); wire(); return; }
@@ -3261,7 +3263,6 @@
         '<div style="flex:1"><div style="font-size:18px;font-weight:700">Crop Memo Pro</div><div style="font-size:11px;color:var(--text-muted)">종자연구소 야장 · 버전정보 ' + APP_VERSION + '</div></div>' +
         '<button class="btn" id="hGear" style="width:38px;height:38px;display:flex;align-items:center;justify-content:center;border-radius:10px">' + ico('settings', 'var(--text-secondary)', 20) + '</button>' +
       '</div>' +
-      '<div id="syncStat"></div>' +
       // 기기 백업 — 다운로드 폴더의 CropMemo 폴더로 저장
       '<div id="bkCard" style="margin:8px 14px 0;padding:12px 13px;border-radius:12px;background:var(--surface-1);border:0.5px solid var(--border);display:flex;align-items:center;gap:11px;cursor:pointer">' +
         ico('device-floppy', 'var(--green-d)', 24) +
@@ -3286,7 +3287,7 @@
         '<button class="btn primary" id="hResume" style="width:100%;height:50px;font-size:15px;display:flex;align-items:center;justify-content:center;gap:7px;margin-top:12px">' + ico('clipboard-list', 'var(--on-green)', 20) + ' 야장 수집 계속</button>' +
       '</div>' +
       '<div style="display:flex;gap:8px;margin:14px 14px 0">' +
-        stat(hc.comb, '조합') + stat(hc.line, '계통') + stat(hc.sel, '선발') + statP() +
+        stat(hc.comb, '조합') + stat(hc.line, '계통') + stat(hc.sel, '선발') +
       '</div>' +
       '<div style="margin:16px 14px 0"><div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px"><span style="font-size:13px;font-weight:600">과제 · 세대</span>' +
           '<div style="display:flex;gap:6px">' +
@@ -3297,8 +3298,6 @@
         '<div class="projgrid">' + renderProjList() + '</div>' +
       '</div>' +
       '<div style="height:20px"></div>';
-    renderSyncStat($('syncStat'));
-    $('syncStat').onclick = function () { if (S.settings.syncOn === false) { toast('동기화가 꺼져 있습니다 · 오른쪽 스위치로 켜세요'); return; } trySync(false); };
     $('bkCard').onclick = function () { startBackup(); };
     $('hGear').onclick = function () { go('settings'); };
     $('hResume').onclick = function () { go('collect'); };
@@ -3322,7 +3321,6 @@
     document.querySelectorAll('.hfoldtoggle').forEach(function (b) { b.onclick = function () { var id = b.getAttribute('data-f'); S.folderOpen = S.folderOpen || {}; S.folderOpen[id] = !S.folderOpen[id]; renderHome(); }; });
     setupProjDrag();
     function stat(n, label) { return '<div style="flex:1;min-width:0;background:var(--surface-1);border-radius:11px;padding:10px 8px"><div style="font-size:19px;font-weight:600">' + n + '</div><div style="font-size:11px;color:var(--text-muted);margin-top:1px">' + label + '</div></div>'; }
-    function statP() { return '<div style="flex:1;min-width:0;background:var(--amber-bg);border-radius:11px;padding:10px 8px"><div style="font-size:19px;font-weight:600;color:var(--amber-ink)" data-pending>' + S.pending + '</div><div style="font-size:11px;color:var(--amber);margin-top:1px">미동기화</div></div>'; }
   }
 
   /* 조사 진행률 — 지금 과제의 이번 조사일에 값이 하나라도 들어간 개체 수.
@@ -6119,7 +6117,14 @@
         '<div style="font-size:11px;color:var(--text-muted);margin-top:8px;line-height:1.6">홈의 <b>기기 백업</b>을 누르면 이 폴더에 바로 저장됩니다.</div>'
       ) +
       card(
-        '<div style="display:flex;align-items:center;gap:10px"><div style="flex:1"><div style="font-size:13px;font-weight:600">동기화 사용</div><div style="font-size:11px;color:var(--text-muted);margin-top:1px">끄면 기기에만 저장됩니다 (홈에서도 전환 가능)</div></div><div class="sw' + (st.syncOn !== false ? ' on' : '') + '" id="sSyncOn"><div class="knob"></div></div></div>' +
+        '<div style="display:flex;align-items:center;gap:10px"><div style="flex:1"><div style="font-size:13px;font-weight:600">동기화 사용</div><div style="font-size:11px;color:var(--text-muted);margin-top:1px">끄면 기기에만 저장됩니다</div></div><div class="sw' + (st.syncOn !== false ? ' on' : '') + '" id="sSyncOn"><div class="knob"></div></div></div>' +
+        /* 홈에서 뺀 '미전송 건수' 와 '지금 전송' 을 여기로 옮겨 왔다(26.12.12) — 홈을 단순하게 하려고 */
+        '<div style="height:1px;background:var(--border);margin:12px 0"></div>' +
+        '<div style="display:flex;align-items:center;gap:10px">' +
+          '<div style="flex:1"><div style="font-size:13px;font-weight:600" id="sPendN">' + (S.pending > 0 ? '미전송 ' + S.pending + '건' : '모두 전송됨') + '</div>' +
+          '<div style="font-size:11px;color:var(--text-muted);margin-top:1px">' + (S.lastSync ? '마지막 전송 ' + bkWhen(S.lastSync) : '아직 전송한 적이 없습니다') + '</div></div>' +
+          '<button class="btn" id="sSyncNow" style="flex:0 0 auto;height:40px;padding:0 14px;font-size:13px;background:var(--surface-2);display:inline-flex;align-items:center;gap:6px">' + ico('cloud-upload', 'var(--text-primary)', 16) + ' 지금 전송</button>' +
+        '</div>' +
         '<div style="height:1px;background:var(--border);margin:12px 0"></div>' +
         '<div style="font-size:12px;color:var(--text-secondary);font-weight:500;margin-bottom:6px">저장 위치</div>' +
         '<div style="display:flex;gap:8px">' +
@@ -6149,7 +6154,7 @@
           '<button class="btn" id="sPing" style="flex:1;height:46px;font-size:14px;background:var(--surface-2)">연결 테스트</button>' +
           '<button class="btn primary" id="sSave" style="flex:1;height:46px;font-size:14px">저장</button>' +
         '</div>' +
-        '<div style="font-size:11px;color:var(--text-muted);margin-top:10px">미동기화 <b data-pending>' + S.pending + '</b>건 · 마지막 동기화 ' + (S.lastSync ? tm(S.lastSync) : '없음') + ' · 기기 ID ' + esc(st.deviceId) + '</div>'
+        '<div style="font-size:11px;color:var(--text-muted);margin-top:10px">기기 ID ' + esc(st.deviceId) + '</div>'
       ) +
       card(
         '<div id="sHelpHead" style="display:flex;align-items:center;gap:6px;cursor:pointer">' + ico('info-circle', 'var(--green)', 14) +
@@ -6246,6 +6251,12 @@
       fetch('./CropMemoPro_GAS_Code.gs').then(function (r) { if (!r.ok) throw 0; return r.text(); })
         .then(function (txt) { downloadBlob(new Blob([txt], { type: 'text/plain;charset=utf-8' }), 'CropMemoPro_GAS_Code.gs'); toast('GAS 코드 내려받음'); })
         .catch(function () { toast('코드를 불러오지 못했습니다 · 온라인에서 한 번 실행해 주세요'); });
+    };
+    $('sSyncNow').onclick = function () {
+      if (S.settings.syncOn === false) { toast('동기화가 꺼져 있습니다 · 위 스위치로 켜세요'); return; }
+      if (!S.settings.syncUrl && (S.settings.provider || 'gas') === 'gas') { toast('동기화 주소를 먼저 넣어 주세요'); return; }
+      if (!navigator.onLine) { toast('인터넷에 연결되어 있지 않습니다'); return; }
+      trySync(false);
     };
     $('sSyncOn').onclick = function () { st.syncOn = (st.syncOn === false); this.classList.toggle('on', st.syncOn !== false); kvSet('settings', st).then(function () { toast(st.syncOn !== false ? '동기화 켜짐' : '동기화 꺼짐'); }); };
     document.querySelectorAll('.sPhotoQ').forEach(function (b) {
